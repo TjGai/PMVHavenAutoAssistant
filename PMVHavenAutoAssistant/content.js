@@ -53,7 +53,6 @@
 
     // ==================== 配置与标签定义 ====================
     const LABELS = {
-        master: '总开关',
         jump: '跳过卡顿',
         sound: '禁止静音',
         nopause: '禁止暂停',
@@ -65,9 +64,9 @@
     const MENU_ORDER = ['shuffle', 'loop', 'fullscreen', 'nopause', 'sound', 'jump'];
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
-    // v1.2.0：默认全关（每次新浏览器会话第一步就是复位为关闭）
+    // v1.4.0：移除总开关。子功能直接生效，默认仍全关（每次新浏览器会话复位）；
+    // 旧版残留的 auto_master 键在存储读取/变更监听里会被直接忽略（见 IGNORED_KEYS）。
     const DEFAULTS = {
-        master: false,
         jump: false,
         sound: false,
         nopause: false,
@@ -75,6 +74,7 @@
         loop: false,
         fullscreen: false
     };
+    const IGNORED_KEYS = { master: true };
     const STORE_DEFAULTS = (function () {
         const o = {};
         Object.keys(DEFAULTS).forEach(function (k) { o['auto_' + k] = DEFAULTS[k]; });
@@ -89,7 +89,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.3.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.4.0';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -100,7 +100,7 @@
         maxMissingTime: 60,
         fullscreenRetryDelay: 15000,
         routePollInterval: 500,   // SPA 路由兜底检测：仅比较 pathname 字符串，无 DOM 操作
-        updateCheckInterval: 21600000 // 更新检测最小间隔：6 小时一次
+        updateCheckInterval: 300000 // 更新检测间隔：每 5 分钟一次（v1.4.0 起）
     };
 
     // v1.2.0 自动更新配置（公开仓库，Release 资产 PMVHavenAutoAssistant-v{ver}.crx）
@@ -121,6 +121,15 @@
     let notificationTimeout = null;
     let lastManualExitTime = 0;
     let isPseudoFullscreenActive = false;
+    // v1.4.0 全屏稳定化：退出信号合并（Esc / 原生全屏退出 / pointerlock 变化 / 可见性变化）
+    // 每次「计划外退出」只记一次账，统一压入 15s 重试窗口，避免「全屏↔退出」来回跳。
+    let lastExitSignalAt = 0;
+    let lastFsStateChangeAt = 0;
+    let inPluginExitNativeFs = false;
+    let inPluginExitAt = 0;
+    let lastFsRetryAt = 0;
+    let lastAppliedFsKey = '';
+    let nativeFsListenerBound = false;
 
     // ==================== 设置持久化（替代 GM_setValue） ====================
     // v1.2.0：每次开启一个新浏览器会话，开关默认全部关闭。
@@ -191,26 +200,23 @@
 
     // ==================== 核心逻辑处理 ====================
     function applySettingSideEffects(key, val) {
-        if ((key === 'master' && !val) || (key === 'jump' && !val)) {
+        if (key === 'jump' && !val) {
             stopCountdown();
         }
         if (key === 'fullscreen' && !val) removeVirtualFullscreen();
         // 打开关键功能后立即（异步）跑一次重活，无需等下一个 2.5s 周期
-        if ((key === 'fullscreen' && val) || (key === 'sound' && val) || (key === 'master' && val)) {
+        if ((key === 'fullscreen' && val) || (key === 'sound' && val)) {
             requestMaintenance(0);
         }
     }
 
     function saveSetting(key, val) {
-        const s = getLatestSettings();
-        if (key !== 'master' && !s.master) return;
         persist(key, val);
         applySettingSideEffects(key, val);
         refreshUI();
     }
 
     function enableAllSubs() {
-        if (!getLatestSettings().master) return;
         SUB_KEYS.forEach(function (k) { persist(k, true); });
         showPanelNotification('已一键开启所有子功能', 'success');
         refreshUI();
@@ -218,7 +224,6 @@
     }
 
     function disableAllSubs() {
-        if (!getLatestSettings().master) return;
         SUB_KEYS.forEach(function (k) { persist(k, false); });
         stopCountdown();
         removeVirtualFullscreen();
@@ -261,6 +266,107 @@
     let fsStyleEl = null;
     let fsVideo = null;
     let fsGuardObserver = null;
+    let fsReapplyGuard = 0;     // 标记被外部移除后的同一帧内补回（仅用 rAF，不做循环）
+    let nativeFs = null;        // 浏览器原生全屏状态 { el, at, sources, onChange }
+    let fsArmedVideo = null;    // 本插件最近一次选中的全屏目标（用于判定原生全屏是否由本插件触发）
+
+    // 浏览器原生全屏（Fullscreen API）摘要：只读，不写任何样式/属性
+    function readNativeFs() {
+        let el = null;
+        try { el = document.fullscreenElement || document.webkitFullscreenElement || null; } catch (err) { el = null; }
+        if (!el) return { el: null, tag: '', vid: '' };
+        let vid = '';
+        try { vid = (el.tagName === 'VIDEO' || el.tagName === 'video') ? (el.id || '') : ''; } catch (err) { vid = ''; }
+        return { el: el, tag: (el.tagName || '').toLowerCase(), vid: vid };
+    }
+
+    function isNativeFsArmed() {
+        if (!nativeFs || !nativeFs.el) return false;
+        try { return nativeFs.el.isConnected !== false; } catch (err) { return false; }
+    }
+
+    // 原生全屏事件监听（字段名按兼容顺序写）：
+    //  - 强制退出（Esc / 浏览器 UI 退出）时记录 manualExit 并重置所有退出信号，之后 15s 内不自动回全屏；
+    //  - 退出瞬间立刻清掉本插件的虚拟全屏样式并让面板重新可见（refreshUI 由 fsGuard/心跳兜底）；
+    //  - 本插件主动退出（inPluginExit）触发的 fullscreenchange 不重复记账。
+    function markManualExit(source) {
+        lastManualExitTime = Date.now();
+        lastExitSignalAt = 0;
+        lastFsStateChangeAt = 0;
+        if (panel) { if (panel.style.display === 'none') panel.style.display = 'block'; }
+        if (fsStyleEl && !fsStyleEl.disabled) fsStyleEl.disabled = true;
+        lastFsStateChangeAt = Date.now();
+        refreshUI();
+        void source;
+    }
+
+    // 记录一次「计划外退出/退出尝试」信号：统一压入 15s 重试窗口（不活跃时只记账不刷新）
+    function noteExitSignal(source) {
+        lastExitSignalAt = Date.now();
+        lastFsStateChangeAt = lastExitSignalAt;
+        void source;
+    }
+
+    function bindNativeFsListeners() {
+        if (nativeFsListenerBound) return;
+        nativeFsListenerBound = true;
+        try { document.addEventListener('fullscreenchange', function () { onNativeFullscreenChange('fullscreenchange'); }); } catch (err) { /* ignore */ }
+        try { document.addEventListener('webkitfullscreenchange', function () { onNativeFullscreenChange('webkitfullscreenchange'); }); } catch (err) { /* ignore */ }
+        try { document.addEventListener('pointerlockchange', function () { if (routeActive) noteExitSignal('pointerlock'); }); } catch (err) { /* ignore */ }
+        try {
+            document.addEventListener('visibilitychange', function () {
+                if (document.hidden && routeActive) noteExitSignal('visibility');
+            });
+        } catch (err) { /* ignore */ }
+    }
+
+    function onNativeFullscreenChange(kind) {
+        let el = null;
+        try { el = document.fullscreenElement || document.webkitFullscreenElement || null; } catch (err) { el = null; }
+        const prev = nativeFs;
+        if (el) {
+            nativeFs = { el: el, at: Date.now() };
+            // 由其他站点控件 / 浏览器自身发起的原生全屏：它与视频全屏互相抢层叠 → 退出原生全屏，
+            // 让全部状态控制权回到本插件（不做循环：只尝试退出一次，且仅当全屏元素不是本插件选中/标记的 video）。
+            let isOurs = false;
+            if (fsVideo && el === fsVideo) isOurs = true;
+            else if (fsArmedVideo && el === fsArmedVideo) isOurs = true;
+            else if (el && el.getAttribute && el.getAttribute(FS_ATTR) === '1') isOurs = true;
+            if (!isOurs) {
+                pluginExitNativeFs();
+            }
+            void kind;
+            return;
+        }
+        // 退出原生全屏
+        if (prev && prev.el) {
+            const now = Date.now();
+            if (inPluginExitNativeFs && now - (inPluginExitAt || 0) < 1500) {
+                inPluginExitNativeFs = false;
+                inPluginExitAt = 0;
+            } else if (now - lastManualExitTime > 800) {
+                // 非本插件主动退出：用户/浏览器退出原生全屏 → 清虚拟全屏样式、重置退出信号
+                markManualExit('native-exit');
+            }
+        }
+    }
+
+    // 让浏览器退出原生全屏（为避免与虚拟全屏来回抢层叠）。只尝试一次，成功与否不再管。
+    function pluginExitNativeFs() {
+        let el = null;
+        try { el = document.fullscreenElement || document.webkitFullscreenElement || null; } catch (err) { el = null; }
+        if (!el) return;
+        try {
+            if (typeof document.exitFullscreen === 'function') {
+                const p = document.exitFullscreen();
+                if (p && typeof p.catch === 'function') p.catch(function () {});
+            } else if (typeof document.webkitExitFullscreen === 'function') {
+                document.webkitExitFullscreen();
+            }
+            inPluginExitNativeFs = true;
+            inPluginExitAt = Date.now();
+        } catch (err) { /* ignore */ }
+    }
 
     function ensureFsStyle() {
         if (fsStyleEl && fsStyleEl.isConnected) return fsStyleEl;
@@ -292,6 +398,10 @@
             try { fsGuardObserver.disconnect(); } catch (err) { /* ignore */ }
             fsGuardObserver = null;
         }
+        if (fsReapplyGuard) {
+            try { cancelAnimationFrame(fsReapplyGuard); } catch (err) { /* ignore */ }
+            fsReapplyGuard = 0;
+        }
     }
 
     function startFsGuard(video) {
@@ -300,8 +410,18 @@
         try {
             fsGuardObserver = new MutationObserver(function () {
                 if (!isPseudoFullscreenActive || fsVideo !== video) return;
-                // 站点重写了属性导致标记丢失：立即补回（写一次后下次回调检测到已标记即退出，不会循环）
-                if (!isFsMarked(video)) setFsMark(video);
+                // 站点重写了属性导致标记丢失：本帧内补回（补回会再触发一次回调，届时已标记即退出，不会循环）
+                if (!isFsMarked(video)) {
+                    const v = video;
+                    if (!fsReapplyGuard) {
+                        try {
+                            fsReapplyGuard = requestAnimationFrame(function () {
+                                fsReapplyGuard = 0;
+                                if (isPseudoFullscreenActive && fsVideo === v && isFsMarked(v) === false) setFsMark(v);
+                            });
+                        } catch (err) { setFsMark(v); }
+                    }
+                }
             });
             fsGuardObserver.observe(video, { attributes: true, attributeFilter: ['class', 'style', FS_ATTR] });
         } catch (err) { fsGuardObserver = null; }
@@ -324,6 +444,7 @@
         }
         setFsMark(video);
         fsVideo = video;
+        fsArmedVideo = video;
         if (style.disabled) style.disabled = false;
         startFsGuard(video);
 
@@ -370,18 +491,17 @@
         btns: {},
         allOn: null,
         allOff: null,
-        master: null,
         updateRow: null,
         updateMsg: null,
-        updateBtn: null
+        updateBtn: null,
+        updateCheckBtn: null
     };
 
     function onPanelClick(e) {
         const id = e.target && e.target.id;
         if (!id) return;
         if (id === 'btn-update') { triggerUpdate(); return; }
-        const s = getLatestSettings();
-        if (!s.master && id !== 'btn-master') return;
+        if (id === 'btn-update-check') { manualCheckForUpdate(); return; }
         if (id.indexOf('btn-') === 0) {
             const key = id.replace('btn-', '');
             if (LABELS[key]) saveSetting(key, !cache[key]);
@@ -468,14 +588,10 @@
         allOff.textContent = '❄️一键关闭';
         bulkRow.appendChild(allOn);
         bulkRow.appendChild(allOff);
-        const master = document.createElement('button');
-        master.id = 'btn-master';
-        master.setAttribute('style', 'width:100%; padding:6px; cursor:pointer; border-radius:5px; border:none; font-weight:bold; background:#ef4444; color:#fff; font-size:11px;');
-        master.textContent = '🔴 ' + LABELS.master + '：停止';
+        // v1.4.0：总开关已移除 —— 子功能按钮直接生效，不再需要主开关解锁
         bottom.appendChild(bulkRow);
-        bottom.appendChild(master);
 
-        // 更新提示行（默认隐藏）：新版本时显示「自动更新」按钮 + 已是最新提示
+        // 更新提示行（默认隐藏）：新版本时显示「自动更新」按钮 + 已是最新提示 + 手动检查按钮
         const updateRow = document.createElement('div');
         updateRow.setAttribute('data-role', 'update');
         updateRow.setAttribute('style', 'display:none; margin-top:5px; padding-top:5px; border-top:1px solid #333; font-size:10px; color:#9ca3af;');
@@ -485,14 +601,19 @@
         updateBtn.id = 'btn-update';
         updateBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:5px 0; cursor:pointer; border-radius:4px; border:none; font-weight:bold; background:#3b82f6; color:#fff; font-size:10px;');
         updateBtn.textContent = '⚡ 自动更新';
+        const updateCheckBtn = document.createElement('button');
+        updateCheckBtn.id = 'btn-update-check';
+        updateCheckBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:4px 0; cursor:pointer; border-radius:4px; border:none; background:#555; color:#fff; font-size:10px; opacity:0.85;');
+        updateCheckBtn.textContent = '🔄 检查更新';
         updateRow.appendChild(updateMsg);
         updateRow.appendChild(updateBtn);
+        updateRow.appendChild(updateCheckBtn);
 
         const notify = document.createElement('div');
         notify.setAttribute('data-role', 'notify');
         notify.setAttribute('style', 'display:none; margin-top:5px; padding:5px; border-top:1px solid #333; font-size:11px;');
 
-        // 固定子节点顺序：标题 / 状态行 / 倒计时行 / 保护行 / 网格 / 一键+总开关 / 更新行 / 通知行
+        // 固定子节点顺序：标题 / 状态行 / 倒计时行 / 保护行 / 网格 / 一键 / 更新行 / 通知行
         panel.appendChild(titleRow);
         panel.appendChild(statusRow);
         panel.appendChild(countRow);
@@ -515,10 +636,10 @@
         ui.notify = notify;
         ui.allOn = allOn;
         ui.allOff = allOff;
-        ui.master = master;
         ui.updateRow = updateRow;
         ui.updateMsg = updateMsg;
         ui.updateBtn = updateBtn;
+        ui.updateCheckBtn = updateCheckBtn;
         ui.btns = {};
         gridKeys.forEach(function (k) { ui.btns[k] = panel.querySelector('#btn-' + k); });
 
@@ -548,18 +669,17 @@
 
         let mode = 'status';
         if (isCountdownActive && countdownReason) mode = 'count';
-        else if (s.fullscreen && s.master && waitTime > 0) mode = 'protect';
+        else if (s.fullscreen && waitTime > 0) mode = 'protect';
 
         const notifyMsg = currentNotification ? currentNotification.message : '';
         const notifyColor = currentNotification ? currentNotification.color : '';
-        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0')) : '';
+        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0') + '|' + (updateInfo.checking ? '1' : '0') + '|' + (updateInfo.checked ? '1' : '0') + '|' + (updateInfo.failed ? '1' : '0')) : '';
 
         const snapshot = [
             mode,
             mode === 'status' ? (data.status + (data.isBad ? '!' : '')) : '',
             mode === 'count' ? (countdownReason + '#' + countdownTimeLeft) : '',
             mode === 'protect' ? String(waitTime) : '',
-            s.master ? '1' : '0',
             s.jump ? '1' : '0',
             s.sound ? '1' : '0',
             s.nopause ? '1' : '0',
@@ -588,26 +708,22 @@
             ui.protectTime.textContent = waitTime + 's';
         }
 
-        // ---- 六个子功能按钮 ----
+        // ---- 六个子功能按钮（v1.4.0：无总开关，直接可点、直接生效） ----
         SUB_KEYS.forEach(function (k) {
             const el = ui.btns[k];
             if (!el) return;
             el.style.background = s[k] ? '#10b981' : '#555';
-            el.style.opacity = s.master ? '1' : '0.3';
-            el.style.cursor = s.master ? 'pointer' : 'not-allowed';
-            el.style.filter = s.master ? 'none' : 'grayscale(1)';
+            el.style.opacity = '1';
+            el.style.cursor = 'pointer';
+            el.style.filter = 'none';
         });
 
         // ---- 一键按钮 ----
-        ui.allOn.style.opacity = s.master ? '1' : '0.3';
-        ui.allOn.style.cursor = s.master ? 'pointer' : 'not-allowed';
-        ui.allOff.style.opacity = s.master ? '1' : '0.3';
-        ui.allOff.style.cursor = s.master ? 'pointer' : 'not-allowed';
+        ui.allOn.style.opacity = '1';
+        ui.allOn.style.cursor = 'pointer';
+        ui.allOff.style.opacity = '1';
+        ui.allOff.style.cursor = 'pointer';
 
-        // ---- 总开关 ----
-        ui.master.style.background = s.master ? '#10b981' : '#ef4444';
-        const masterText = s.master ? ('🟢 ' + LABELS.master + '：开启') : ('🔴 ' + LABELS.master + '：停止');
-        if (ui.master.textContent !== masterText) ui.master.textContent = masterText;
         // ---- 通知行 ----
         if (currentNotification) {
             ui.notify.style.display = '';
@@ -618,25 +734,53 @@
             ui.notify.textContent = '';
         }
 
-        // ---- 更新提示行（仅页面小面板内显示） ----
+        // ---- 更新提示行（仅页面小面板内显示；v1.4.0：始终提供「🔄 检查更新」） ----
         if (ui.updateRow) {
+            const checking = !!(updateInfo && updateInfo.checking);
+            // 检查更新按钮：常驻显示（检查中禁用 + 文案变化）
+            if (ui.updateCheckBtn) {
+                ui.updateCheckBtn.style.display = '';
+                const checkText = checking ? '⏳ 检查中...' : '🔄 检查更新';
+                if (ui.updateCheckBtn.textContent !== checkText) ui.updateCheckBtn.textContent = checkText;
+                ui.updateCheckBtn.disabled = checking;
+                ui.updateCheckBtn.style.opacity = checking ? '0.6' : '0.95';
+                ui.updateCheckBtn.style.cursor = checking ? 'default' : 'pointer';
+            }
             if (updateInfo && updateInfo.hasUpdate) {
                 ui.updateRow.style.display = '';
                 const msg1 = '🆕 发现新版本 v' + updateInfo.latest + '（当前 v' + updateInfo.current + '）';
                 if (ui.updateMsg.textContent !== msg1) ui.updateMsg.textContent = msg1;
                 ui.updateMsg.style.color = '#fbbf24';
+                ui.updateMsg.style.display = '';
                 ui.updateBtn.style.display = '';
                 const btnText = updateInfo.downloading ? '⏳ 更新中...' : '⚡ 自动更新';
                 if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
                 ui.updateBtn.style.opacity = updateInfo.downloading ? '0.6' : '1';
+            } else if (checking) {
+                ui.updateRow.style.display = '';
+                const msg3 = '正在检查最新版本…';
+                if (ui.updateMsg.textContent !== msg3) ui.updateMsg.textContent = msg3;
+                ui.updateMsg.style.color = '#9ca3af';
+                ui.updateMsg.style.display = '';
+                ui.updateBtn.style.display = 'none';
+            } else if (updateInfo && updateInfo.checked && updateInfo.failed) {
+                ui.updateRow.style.display = '';
+                const msg4 = '⚠ 检查更新失败，可稍后重试';
+                if (ui.updateMsg.textContent !== msg4) ui.updateMsg.textContent = msg4;
+                ui.updateMsg.style.color = '#f59e0b';
+                ui.updateMsg.style.display = '';
+                ui.updateBtn.style.display = 'none';
             } else if (updateInfo && updateInfo.checked) {
                 ui.updateRow.style.display = '';
                 const msg2 = '✅ 已是最新版本 v' + updateInfo.current;
                 if (ui.updateMsg.textContent !== msg2) ui.updateMsg.textContent = msg2;
                 ui.updateMsg.style.color = '#9ca3af';
+                ui.updateMsg.style.display = '';
                 ui.updateBtn.style.display = 'none';
             } else {
-                ui.updateRow.style.display = 'none';
+                // 还没检查过：只展示「检查更新」按钮（不显示空提示文本）
+                ui.updateRow.style.display = '';
+                ui.updateMsg.style.display = 'none';
                 ui.updateBtn.style.display = 'none';
             }
         }
@@ -655,12 +799,13 @@
         refreshUI();
     }
 
-    // ==================== v1.2.0/v1.3.0 自动更新（仅页面小面板内提示） ====================
-    // 每次使用（引擎启动时）检测一次；面板可见期间每 6 小时再查一次。
+    // ==================== v1.2.0/v1.3.0/v1.4.0 自动更新（仅页面小面板内提示） ====================
+    // 每次使用（引擎启动时）检测一次；之后每 5 分钟复查一次（v1.4.0 起，原为 6 小时）。
     // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⚡ 自动更新」按钮：
-    // v1.3.0 起该按钮触发「完全自动更新」链路（后台 SW ↔ 本地守护进程，自动替换文件
-    // 并自动重载扩展）；守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
-    let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading }
+    // 该按钮触发「完全自动更新」链路（后台 SW ↔ 本地守护进程，自动替换文件并自动重载扩展）；
+    // 守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
+    // v1.4.0 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「自动更新」）。
+    let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading, checking, manual }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
 
@@ -686,16 +831,22 @@
         return false;
     }
 
-    function checkForUpdate(force) {
+    function checkForUpdate(force, manual) {
         const now = Date.now();
         if (updateCheckInFlight) return;
-        // 每次使用（引擎启动时传 force=true）都要检测一次；周期复查（heartbeat 内）才做 6h 节流
-        if (!force && updateInfo && now - lastUpdateCheckAt < config.updateCheckInterval) return;
+        // 每次使用（引擎启动时传 force=true）都要检测一次；周期复查（heartbeat 内）按 5 分钟节流
+        if (!force && !manual && updateInfo && now - lastUpdateCheckAt < config.updateCheckInterval) return;
         updateCheckInFlight = true;
         lastUpdateCheckAt = now;
         const current = currentVersion();
+        const isManual = !!manual;
+        if (isManual) {
+            if (!updateInfo) updateInfo = { checked: false, hasUpdate: false, latest: current, current: current, url: '', downloading: false };
+            updateInfo.checking = true;
+            refreshUI();
+        }
         let finished = false;
-        const finish = function (latest, hasUpdate) {
+        const finish = function (latest, hasUpdate, failed) {
             if (finished) return;
             finished = true;
             updateCheckInFlight = false;
@@ -705,22 +856,38 @@
                 latest: latest || current,
                 current: current,
                 url: hasUpdate ? (REPO_RELEASE_DOWNLOAD + String(latest).replace(/^v/i, '') + '/' + RELEASE_ASSET_PREFIX + String(latest).replace(/^v/i, '') + '.crx') : '',
-                downloading: false
+                downloading: false,
+                checking: false,
+                failed: !!failed,
+                checkedAt: Date.now()
             };
             refreshUI();
+            if (isManual) {
+                if (failed) showPanelNotification('检查更新失败：网络或 GitHub 接口不可达，请稍后重试', 'warning');
+                else if (hasUpdate) showPanelNotification('发现新版本 v' + latest + '，可点击「⚡ 自动更新」', 'info');
+                else showPanelNotification('已是最新版本 v' + current, 'success');
+            }
         };
         try {
             fetch(REPO_API_LATEST, { cache: 'no-store' })
                 .then(function (r) { return r.ok ? r.json() : null; })
                 .then(function (j) {
                     const latest = j && typeof j.tag_name === 'string' ? j.tag_name.replace(/^v/i, '') : '';
-                    if (!latest) { finish('', false); return; }
-                    finish(latest, isVersionNewer(latest, current));
+                    if (!latest) { finish('', false, true); return; }
+                    finish(latest, isVersionNewer(latest, current), false);
                 })
-                .catch(function () { finish('', false); });
-        } catch (err) { finish('', false); }
+                .catch(function () { finish('', false, true); });
+        } catch (err) { finish('', false, true); }
         // 兜底：网络挂起时 8s 后结束，避免一直卡在 in-flight
-        setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate)); }, 8000);
+        setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate), false); }, 8000);
+    }
+
+    // v1.4.0：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流限制）
+    function manualCheckForUpdate() {
+        if (updateCheckInFlight) return;
+        showPanelNotification('正在检查最新版本…', 'info');
+        checkForUpdate(true, true);
+        refreshUI();
     }
 
     // 降级路径（v1.2 行为）：后台无响应 / 守护进程未运行时，下载 .crx 由用户手动安装
@@ -849,14 +1016,9 @@
         const video = getVideo();
         if (!video) {
             if (isCountdownActive) stopCountdown();
-            if (s.master) {
-                missingVideoSeconds++;
-                if (missingVideoSeconds >= config.maxMissingTime) { location.reload(); return; }
-                refreshUI({ status: '寻找中(' + (config.maxMissingTime - missingVideoSeconds) + 's)', isBad: true });
-            } else {
-                missingVideoSeconds = 0;
-                refreshUI({ status: '已停止', isBad: true });
-            }
+            missingVideoSeconds++;
+            if (missingVideoSeconds >= config.maxMissingTime) { location.reload(); return; }
+            refreshUI({ status: '寻找中(' + (config.maxMissingTime - missingVideoSeconds) + 's)', isBad: true });
             return;
         }
         missingVideoSeconds = 0;
@@ -873,7 +1035,7 @@
         else if (video.paused) statusText = '暂停中';
 
         // 倒计时只在"需要开始 / 需要停止"的状态切换时动，正常路径不再每秒 stopCountdown
-        if (isBad && s.master && s.jump) {
+        if (isBad && s.jump) {
             if (!isCountdownActive) startCountdown(reason);
         } else if (isCountdownActive) {
             stopCountdown();
@@ -891,7 +1053,7 @@
         countdownTimeLeft = timeLeft;
         const run = function () {
             const s = getLatestSettings();
-            if (!isCountdownActive || !s.master || !s.jump) { stopCountdown(); refreshUI(); return; }
+            if (!isCountdownActive || !s.jump) { stopCountdown(); refreshUI(); return; }
             countdownTimeLeft = timeLeft;
             evaluateVideo(timeLeft, reason);
             if (!isCountdownActive) return; // 已恢复 / 被外部停止
@@ -970,7 +1132,7 @@
     function autoMaintenance() {
         if (!routeActive) return;
         const s = getLatestSettings();
-        if (!s.master) return;
+        // v1.4.0：总开关已移除 —— 监控始终运行，子功能各自按开关生效
         refreshActiveVideo();
         const v = getVideo();
         if (!v) return;
@@ -987,8 +1149,18 @@
             const p = v.play();
             if (p && typeof p.catch === 'function') p.catch(function () {});
         }
+        // v1.4.0 全屏稳定化：只有「真正的全屏状态切换」才写 DOM（防「全屏↔退出」来回跳）：
+        //  - 已处于虚拟全屏且目标未变：完全不写（不重置 style、不触碰属性）；
+        //  - 目标换了（站点换 video 或选中的播放器变化）：先清旧标记、再挂新标记，只此一次；
+        //  - 计划外退出（Esc / 原生全屏退出 / 指针锁变化）后 15s 内不回全屏，且每次重试至少间隔 1s；
+        //  - 站点其它元素强行拉起原生全屏时，让浏览器退出原生全屏，避免与虚拟全屏互相抢层叠。
         if (s.fullscreen) {
-            if (Date.now() - lastManualExitTime > config.fullscreenRetryDelay) applyVirtualFullscreen(v);
+            const now = Date.now();
+            const inRetryWindow = (now - Math.max(lastManualExitTime, lastExitSignalAt)) < config.fullscreenRetryDelay;
+            if (!inRetryWindow && (now - lastFsRetryAt) > 1000 && v) {
+                applyVirtualFullscreen(v);
+                lastFsRetryAt = now;
+            }
         } else {
             removeVirtualFullscreen();
         }
@@ -1003,7 +1175,7 @@
             lastMaintenanceAt = now;
             autoMaintenance();
         }
-        // 面板可见期间低频复查更新（内部有 updateCheckInterval=6h 与 in-flight 双重节流）
+        // v1.4.0：每 5 分钟检查一次最新版本（updateCheckInterval=300000，与 in-flight 双重节流）
         if (routeActive) checkForUpdate(false);
     }
 
@@ -1064,6 +1236,7 @@
     function startEngine() {
         if (routeActive) return;
         routeActive = true;
+        bindNativeFsListeners();
         refreshUI();
         evaluateVideo();
         requestMaintenance(0);
@@ -1127,14 +1300,19 @@
         }
     }
 
-    // 全屏状态下按 Esc：退出虚拟全屏，面板恢复
+    // 全屏状态下按 Esc：退出虚拟全屏，面板恢复（v1.4.0：同步压入退出信号窗口 + 必要时退掉原生全屏，避免来回跳）
     window.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && isPseudoFullscreenActive) {
             removeVirtualFullscreen();
             lastManualExitTime = Date.now();
+            lastExitSignalAt = lastManualExitTime;
+            lastFsStateChangeAt = lastManualExitTime;
+            if (readNativeFs().el) pluginExitNativeFs();
             showPanelNotification('退出全屏，面板已恢复', 'info');
         }
     });
+    // 提前绑定原生全屏 / 指针锁 / 可见性监听（不等进入 /playlists）
+    bindNativeFsListeners();
 
     // popup 面板与本脚本之间通过 chrome.storage 同步
     try {

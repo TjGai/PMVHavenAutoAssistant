@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 弹窗样式 (v1.3.0)
+/* PMV Haven | 极致播放自动化助手 — 弹窗样式 (v1.4.0)
  * 300px 深色紧凑面板。只做打磨：统一圆角/间距/字号层级，补齐 hover/active/focus-visible/禁用态，
  * 增加首帧骨架与 prefers-reduced-motion 动效降级，不改视觉语言。 */
 
@@ -197,37 +197,6 @@ body { overflow-x: hidden; }
     white-space: nowrap;
 }
 
-.master-btn {
-    flex: 0 0 auto;
-    padding: 7px 10px;
-    border: none;
-    border-radius: 7px;
-    font-family: inherit;
-    font-size: 11px;
-    line-height: 1.2;
-    font-weight: 700;
-    color: #fff;
-    background: var(--green);
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background var(--dur) var(--ease), transform var(--dur-fast) ease, box-shadow var(--dur) var(--ease);
-}
-
-.master-btn:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
-}
-
-.master-btn.off { background: var(--red); }
-.master-btn.off:hover { box-shadow: 0 2px 8px rgba(239, 68, 68, 0.28); }
-
-.master-btn:active { transform: translateY(0) scale(0.97); }
-
-.master-btn:focus-visible {
-    outline: 2px solid var(--blue-hi);
-    outline-offset: 2px;
-}
-
 /* ---------- 子功能 ---------- */
 .section-title {
     display: flex;
@@ -247,15 +216,6 @@ body { overflow-x: hidden; }
     gap: 6px;
     min-width: 0;
 }
-
-.lock-hint {
-    color: var(--amber);
-    font-size: 9px;
-    white-space: nowrap;
-    display: none;
-}
-
-.lock-hint.show { display: inline; }
 
 .mini-btn {
     flex: 0 0 auto;
@@ -310,7 +270,7 @@ body { overflow-x: hidden; }
     transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur-fast) ease, opacity var(--dur);
 }
 
-.item:not(.locked):hover {
+.item:hover {
     border-color: var(--line-strong);
     background: var(--panel-hover);
 }
@@ -320,17 +280,12 @@ body { overflow-x: hidden; }
     background: var(--green-bg);
 }
 
-.item.active:not(.locked):hover {
+.item.active:hover {
     border-color: #12a377;
     background: var(--green-bg-hover);
 }
 
-.item:not(.locked):active { transform: scale(0.97); }
-
-.item.locked {
-    opacity: 0.42;
-    cursor: not-allowed;
-}
+.item:active { transform: scale(0.97); }
 
 .item:focus-visible {
     outline: 2px solid var(--blue-hi);
@@ -453,8 +408,7 @@ body { overflow-x: hidden; }
         scroll-behavior: auto !important;
     }
     .sk::after { display: none; }
-    .master-btn:hover { transform: none; }
-    .item:not(.locked):active { transform: none; }
+    .item:active { transform: none; }
     .bulk-btn:not(:disabled):active { transform: none; }
     .mini-btn:not(:disabled):active { transform: none; }
 }

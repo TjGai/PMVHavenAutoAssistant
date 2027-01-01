@@ -1,8 +1,10 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.3.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.4.0)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
  * 新会话首次加载时通过 chrome.storage.session 标记复位全部开关。
+ * v1.4.0：移除「总开关」—— 每个子功能各自直接生效，弹窗内不再有总开关按钮/锁死态；
+ * 版本号由 renderVersion() 从 manifest 动态读取（修复弹窗写死旧版本号）。
  *
  * 交互要点：
  *  - 首帧：HTML 先显示中性骨架（.wrap.is-loading），storage + 当前标签页都就绪后一次性淡入真实内容，避免默认态闪烁。
@@ -14,7 +16,6 @@
     'use strict';
 
     const LABELS = {
-        master: '总开关',
         jump: '跳过卡顿',
         sound: '禁止静音',
         nopause: '禁止暂停',
@@ -27,8 +28,8 @@
     const MENU_ORDER = ['shuffle', 'loop', 'fullscreen', 'nopause', 'sound', 'jump'];
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
+    // v1.4.0：去掉 master（总开关）。旧版残留的 auto_master 键不再读取也不再写入。
     const DEFAULTS = {
-        master: false,
         jump: false,
         sound: false,
         nopause: false,
@@ -52,9 +53,7 @@
     const el = {
         wrap: document.getElementById('wrap'),
         grid: document.getElementById('toggleGrid'),
-        masterBtn: document.getElementById('masterBtn'),
-        masterDot: document.getElementById('masterDot'),
-        lockHint: document.getElementById('lockHint'),
+        statusDot: document.getElementById('statusDot'),
         allOn: document.getElementById('allOn'),
         allOff: document.getElementById('allOff'),
         pageState: document.getElementById('pageState'),
@@ -184,32 +183,26 @@
     }
 
     function render() {
-        // 总开关
-        el.masterBtn.textContent = state.master ? '总开关：开' : '总开关：停';
-        el.masterBtn.classList.toggle('off', !state.master);
-        el.masterBtn.setAttribute('aria-pressed', state.master ? 'true' : 'false');
-        el.masterBtn.setAttribute('aria-label', state.master ? '总开关：开，点击关闭' : '总开关：停，点击开启');
-        el.masterDot.classList.toggle('off', !state.master);
-        el.lockHint.classList.toggle('show', !state.master);
-        el.allOn.disabled = !state.master;
-        el.allOff.disabled = !state.master;
+        // v1.4.0：无总开关。任何子功能都可独立开关、直接生效。
+        const anyOn = SUB_KEYS.some(function (k) { return !!state[k]; });
+        if (el.statusDot) el.statusDot.classList.toggle('off', !anyOn);
+        el.allOn.disabled = false;
 
         // 子功能
         Array.prototype.forEach.call(el.grid.children, function (item) {
             const key = item.dataset.key;
             const active = !!state[key];
-            const locked = !state.master && key !== 'master';
             item.classList.toggle('active', active);
-            item.classList.toggle('locked', locked);
+            item.classList.remove('locked');
             item.setAttribute('aria-checked', active ? 'true' : 'false');
-            item.setAttribute('aria-disabled', locked ? 'true' : 'false');
+            item.setAttribute('aria-disabled', 'false');
         });
 
         renderReset();
     }
 
     function toggleItem(key) {
-        if (key !== 'master' && !state.master) return;
+        if (!(key in DEFAULTS)) return;
         const patch = {};
         patch[key] = !state[key];
         commit(patch);
@@ -330,17 +323,10 @@
     }
 
     function bindEvents() {
-        el.masterBtn.addEventListener('click', function () {
-            const patch = {};
-            patch.master = !state.master;
-            commit(patch);
-        });
         el.allOn.addEventListener('click', function () {
-            if (!state.master) return;
             commit(bulkPatch(true));
         });
         el.allOff.addEventListener('click', function () {
-            if (!state.master) return;
             commit(bulkPatch(false));
         });
         el.resetBtn.addEventListener('click', onReset);

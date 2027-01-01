@@ -563,6 +563,31 @@ const P = {
         });
     },
 
+    // v1.4.0：点击面板「🔄 检查更新」按钮 → 设置远端版本号并读取面板更新行（检查后应显示新版本提示 + 自动更新按钮）
+    clickCheck: function clickCheck(opts) {
+        return new Promise(function (resolve) {
+            var btn = document.querySelector('#btn-update-check');
+            if (!btn) { resolve({ btn: false }); return; }
+            window.__fakeLatest = opts.latest || '';
+            btn.click();
+            setTimeout(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var row = p ? p.querySelector('[data-role="update"]') : null;
+                var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
+                var ub = p ? p.querySelector('#btn-update') : null;
+                var cb = p ? p.querySelector('#btn-update-check') : null;
+                resolve({
+                    btn: true,
+                    rowDisplay: row ? getComputedStyle(row).display : null,
+                    msg: msg ? msg.textContent : null,
+                    updateBtnDisplay: ub ? getComputedStyle(ub).display : null,
+                    updateBtnText: ub ? ub.textContent : null,
+                    checkBtnText: cb ? cb.textContent : null
+                });
+            }, opts.settleMs || 900);
+        });
+    },
+
     escExit: function escExit() {
         var v = document.getElementById('stuck-video');
         var p = document.getElementById('v-monitor-haven');
@@ -619,7 +644,7 @@ function pageHtml(kind, seedOn) {
         (seedOn === false ? '' :
         '<script>' +
         'try {' +
-        '  var __s = window.__seedStore = {"auto_master":true,"auto_jump":true,"auto_sound":true,"auto_nopause":true,"auto_shuffle":true,"auto_loop":true,"auto_fullscreen":true};' +
+        '  var __s = window.__seedStore = {"auto_jump":true,"auto_sound":true,"auto_nopause":true,"auto_shuffle":true,"auto_loop":true,"auto_fullscreen":true};' +
         '  Object.keys(__s).forEach(function (k) { window.__storage[k] = __s[k]; });' +
         '  window.__sessionStore["pmv_boot_session_v1"] = Date.now();' +
         '} catch (e) {}' +
@@ -1103,32 +1128,37 @@ async function main() {
     }
 
     // =====================================================================
-    // 场景 B（v1.2.0 新需求）：V1 新会话默认全关；V2 新版本提示 + Update 按钮
+    // 场景 B（v1.4.0 新需求）：V1 新会话默认全关 + 无总开关；V2 自动检测到新版本提示；
+    // V3 点击「⚡ 自动更新」→ 发送 pmv_update_apply；V4 点击「🔄 检查更新」手动拉取；
+    // V5 检查到新版本后即可见「⚡ 自动更新」按钮（无需等 5 分钟周期）。
     // =====================================================================
     await navigate(base + '/home?kind=spa&seed=0');
     {
         // 新浏览器会话：storage.local 里残留旧值（全 true），但 session 旗标为空 → 首次加载必须复位为全关
-        await cdp.evaluate('(function(){var keep=false;try{keep=!!window.__storage["auto_master"];}catch(e){}return keep;})()');
         const r = await cdp.evaluate(callPage(P.pushAndWaitPanel, { to: '/playlists/aaaaaaaaaaaaaaaaaaaaaaaa', timeoutMs: 8000 }));
         await sleep(600);
         const st = await cdp.evaluate('(function(){' +
             'var g=function(k){return window.__storage[k];};' +
             'var p=document.getElementById("v-monitor-haven");' +
-            'var b=p?p.querySelector("#btn-master"):null;' +
-            'return {store:{master:g("auto_master"),jump:g("auto_jump"),sound:g("auto_sound"),nopause:g("auto_nopause"),shuffle:g("auto_shuffle"),loop:g("auto_loop"),fullscreen:g("auto_fullscreen")},' +
-            'sessionFlag:!!window.__sessionStore["pmv_boot_session_v1"],masterBtn:b?b.textContent:null,masterBg:b?b.style.background:null,panelDisplay:p?getComputedStyle(p).display:null};' +
+            'return {store:{jump:g("auto_jump"),sound:g("auto_sound"),nopause:g("auto_nopause"),shuffle:g("auto_shuffle"),loop:g("auto_loop"),fullscreen:g("auto_fullscreen")},' +
+            'masterKey:("auto_master" in window.__storage)?g("auto_master"):"<absent>",' +
+            'masterBtns:p?p.querySelectorAll("#btn-master").length:-1,' +
+            'masterText:p?/总开关/.test(p.textContent):null,' +
+            'sessionFlag:!!window.__sessionStore["pmv_boot_session_v1"],' +
+            'panelDisplay:p?getComputedStyle(p).display:null};' +
             '})()');
-        const allOff = ['master', 'jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
-        addResult('V1', 'v1.2.0 新会话默认全关：session 旗标为空时全部 auto_* 被复位为 false，面板总开关显示停止',
-            r.appeared && allOff && st.sessionFlag === true && /停止/.test(String(st.masterBtn || '')),
+        const allOff = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
+        addResult('V1', 'v1.4.0 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
+            r.appeared && allOff && st.sessionFlag === true && st.masterBtns === 0 && st.masterText === false,
             '面板出现=' + r.appeared + '（' + r.ms + 'ms）；复位后 storage=' + JSON.stringify(st.store) +
-            '；session 旗标已写入=' + st.sessionFlag + '；总开关按钮="' + st.masterBtn + '" background=' + st.masterBg + '；面板 display=' + st.panelDisplay,
+            '；auto_master=' + st.masterKey + '；面板总开关按钮数=' + st.masterBtns + '；含「总开关」文案=' + st.masterText +
+            '；session 旗标已写入=' + st.sessionFlag + '；面板 display=' + st.panelDisplay,
             { r: r, st: st });
 
-        // V2：把「远端最新版本」设为 1.4.0，离开再进入 /playlists 触发 startEngine → checkForUpdate
-        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.4.0', settleMs: 1200 }), 20000);
-        addResult('V2', '自动更新检测：检测到远端新版本 v1.4.0 → 小面板内显示新版本提示与「⚡ 自动更新」按钮',
-            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.4\.0/.test(String(up.msg || '')) && /自动更新/.test(String(up.btnText || '')),
+        // V2：把「远端最新版本」设为 1.5.0（高于当前 1.4.0），离开再进入 /playlists 触发 startEngine → checkForUpdate
+        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.5.0', settleMs: 1200 }), 20000);
+        addResult('V2', '自动更新检测：检测到远端新版本 v1.5.0 → 小面板内显示新版本提示与「⚡ 自动更新」按钮',
+            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.5\.0/.test(String(up.msg || '')) && /自动更新/.test(String(up.btnText || '')),
             '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；自动更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
 
@@ -1139,6 +1169,20 @@ async function main() {
             cu.btn === true && sentApply && /更新已应用/.test(String(cu.notifyText || '')),
             '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；通知 display="' + cu.notifyDisplay + '" 文案="' + cu.notifyText + '"',
             cu);
+
+        // V4（v1.4.0）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⚡ 自动更新」
+        const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.1', settleMs: 900 }), 10000);
+        addResult('V4', 'v1.4.0 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.5.1 → 面板刷新为新版本提示 + 可点「⚡ 自动更新」',
+            mc.btn === true && mc.rowDisplay !== 'none' && /1\.5\.1/.test(String(mc.msg || '')) && /自动更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
+            '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；自动更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
+            mc);
+
+        // V5（v1.4.0）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.4.0」，不出现自动更新按钮
+        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.4.0', settleMs: 900 }), 10000);
+        addResult('V5', 'v1.4.0 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现自动更新按钮',
+            mc2.btn === true && /已是最新版本/.test(String(mc2.msg || '')) && mc2.updateBtnDisplay === 'none',
+            '提示="' + mc2.msg + '"；自动更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
+            mc2);
     }
 
     // ---- 收尾 ----
