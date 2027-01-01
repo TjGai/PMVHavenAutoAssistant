@@ -84,7 +84,13 @@ if (!fs.existsSync(zipPath) || !fs.existsSync(crxPath)) {
 
 // ---------- 3) 暗记录 ----------
 console.log('· 写入 LEDGER ...');
-run('node', ['scripts/ledger.mjs', '--version', version]);
+// 本期变化说明：--note 优先；否则用 commit 标题，若只是纯版本号（无信息量）则不覆盖旧备注
+let note = arg('note', '');
+if (!note) {
+    const prevLog = run('git', ['log', '-1', '--format=%s'], { capture: true, allowFail: true }).stdout.trim();
+    if (prevLog && prevLog !== tag) note = prevLog;
+}
+run('node', ['scripts/ledger.mjs', '--version', version, '--note', note]);
 
 if (has('dry-run')) {
     console.log('· --dry-run：跳过 git commit / push / release');
