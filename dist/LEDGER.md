@@ -18,10 +18,10 @@
 - 文件数: 10
 - 备注: v1.3.0：完全自动更新（background.js Service Worker + scripts/updater.mjs 本地守护进程 127.0.0.1:47613；自动下载/原子替换插件目录/自动重载；守护进程不可用时降级下载 crx）；面板按钮改「⚡ 自动更新」；修复弹窗版本号写死 v1.2.0（改为运行时读 getManifest）；verify 新增 D2 版本一致性检查
 
-## 1.3.1 — 2027-01-01 11:21
+## 1.3.1 — 2027-01-01 11:24
 - 版本: 1.3.1
 - 扩展ID: ehfaifmphgidjffemdoofienffiglepa
-- zip: PMVHavenAutoAssistant-v1.3.1.zip  (34460 B)  sha256 03f5873dece620214391d660a4b0e11596ce33fd523867bddcd3a0c2a9b1a468
-- crx: PMVHavenAutoAssistant-v1.3.1.crx  (35031 B)  sha256 193e4d657fe1f329bba42187257d7a2a11f518b6f6542a0cfe306f1778949269
+- zip: PMVHavenAutoAssistant-v1.3.1.zip  (34460 B)  sha256 b13e2ab7a2c61f8773744ea4481b4f6071da3decb45401a952d7dffdef7e319a
+- crx: PMVHavenAutoAssistant-v1.3.1.crx  (35031 B)  sha256 e93b935d5955610e1cc6bb47c76df9c097a453f4aaeaca9e72a4d115fd65f245
 - 文件数: 10
-- 备注: v1.3.1（原误标 1.4.0，按用户版本规则归位）：移除总开关（面板/popup 彻底去掉 master，仅留 6 个子功能，旧 auto_master 键忽略）；修复全屏↔退出来回跳转（原生 fullscreenchange/pointerlock/visibility 退出信号并入 15s 重试窗口 + 1s 重试节流 + rAF 补标记 + 只退一次原生全屏）；更新检测改每 5 分钟一次并新增「🔄 检查更新」手动拉取（有新版本即出现「⚡ 自动更新」）；弹窗版本号动态读 manifest（1.3.1）
+- 备注: v1.3.1：移除总开关（面板/popup 彻底去掉 master，仅留 6 个子功能，旧 auto_master 键忽略）；修复全屏↔退出来回跳转（原生 fullscreenchange/pointerlock/visibility 退出信号并入 15s 重试窗口 + 1s 重试节流 + rAF 补标记 + 只退一次原生全屏）；更新检测改每 5 分钟一次并新增「🔄 检查更新」手动拉取（有新版本即出现「⚡ 自动更新」）；弹窗版本号动态读 manifest（1.3.1）
