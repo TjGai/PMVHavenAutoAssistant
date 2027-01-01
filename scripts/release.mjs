@@ -13,8 +13,14 @@
  *   dist/PMVHavenAutoAssistant-v{version}.crx.sha256
  *
  * 签名密钥:
- *   默认 ~/.key/PMVHavenAutoAssistant.pem（首次运行自动生成，权限 0600，不进仓库）
+ *   默认 ~/.key/PMVHavenAutoAssistant.pem（权限 0600，不进仓库）
  *   可用环境变量 CRX_KEY_PATH 覆盖
+ *   ⚠ 在新机器 / 新克隆的仓库上运行若缺少该密钥，脚本会报错中止（不会静默重建），
+ *     因为换钥会改变扩展 ID。请把原密钥拷回该路径，或确认重来加 --allow-new-key。
+ *   ✅ 密钥备份（强烈建议，离线保存，勿放公开仓库）：
+ *       cp ~/.key/PMVHavenAutoAssistant.pem <U盘/私有网盘>
+ *       # 恢复：mkdir -p ~/.key && cp <备份> ~/.key/PMVHavenAutoAssistant.pem && chmod 600 ~/.key/PMVHavenAutoAssistant.pem
+ *       # 或：CRX_KEY_PATH=<备份路径> node scripts/release.mjs
  *
  * 说明:
  *   .crx 为 Chrome CRX3 格式 = 4字节魔数 + 4字节版本 + 4字节头长 + 头部(protobuf) + zip(含签名)。
@@ -94,10 +100,20 @@ function buildCrx3(zipPath, outPath, privateKey, pubDer) {
 }
 
 // 获取/生成 RSA 私钥，返回 { privateKey, pubDer, crxId }
+// 注意：换钥会让扩展 ID 变化，已安装的 crx 无法原地升级。所以缺钥时不静默重建，
+// 必须显式传 --allow-new-key 才允许生成新钥（新 ID）。
+const ALLOW_NEW_KEY = process.argv.includes('--allow-new-key');
 function loadOrCreateKey() {
     ensureDir(path.dirname(KEY_PATH));
     if (!fs.existsSync(KEY_PATH)) {
-        log('· 未找到签名密钥，生成新的 RSA-2048 密钥：' + KEY_PATH);
+        if (!ALLOW_NEW_KEY) {
+            die('未找到签名密钥: ' + KEY_PATH + '\n' +
+                '  · 这通常是因为在新机器/新克隆的仓库上运行。\n' +
+                '  · 缺少原密钥会改变扩展 ID（Chrome 用户需卸载重装）。\n' +
+                '  · 请把原密钥（~/.key/PMVHavenAutoAssistant.pem）拷回该路径，\n' +
+                '    或确认要重新开始后加参数 --allow-new-key 生成新钥。');
+        }
+        log('· 未找到签名密钥，按 --allow-new-key 生成新的 RSA-2048 密钥：' + KEY_PATH);
         const pem = execFileSync('openssl', ['genrsa', '2048'], { encoding: 'utf8' });
         fs.writeFileSync(KEY_PATH, pem, { mode: 0o600 });
         try { fs.chmodSync(KEY_PATH, 0o600); } catch { /* ignore */ }
