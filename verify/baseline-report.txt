@@ -1,0 +1,94 @@
+================================================================
+ PMV Haven Auto Assistant — 静态验证报告  [baseline]
+================================================================
+生成时间 : 2026-12-30T12:23:05.997Z
+目标目录 : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/verify/baseline-v5.0.0-src
+Node     : v22.23.4
+文件指纹 :
+  manifest.json  sha256:f7a60320ec50c710…    1105 B  2023-12-31T16:00:00.000Z
+  content.js     sha256:f70394a271afe7b1…   17229 B  2023-12-31T16:00:00.000Z
+  popup.js       sha256:a5468465c2447c26…    7672 B  2023-12-31T16:00:00.000Z
+  popup.html     sha256:271e51ecf1ec9ab2…    1570 B  2023-12-31T16:00:00.000Z
+  popup.css      sha256:c5840104ccdd785e…    4201 B  2023-12-31T16:00:00.000Z
+
+----------------------------------------------------------------
+[PASS] A.content.js语法检查 content.js
+         → node --check 通过
+[PASS] A.popup.js语法检查 popup.js
+         → node --check 通过
+[PASS] B0      manifest.json 可读
+         → JSON 解析通过
+[PASS] B1      manifest_version === 3
+         → manifest_version = 3
+[PASS] B2      version 格式合法
+         → version = 5.0.0
+[PASS] B3      content_scripts.matches 包含 /playlists
+         → https://pmvhaven.com/playlists* , *://*.pmvhaven.com/playlists*
+[PASS] B4      permissions 仅 storage
+         → permissions = ["storage"]
+[PASS] B5      action.default_popup 存在且文件存在
+         → action.default_popup = popup.html（文件存在）
+[PASS] B6      icons 文件存在
+         → icons/icon16.png, icons/icon32.png, icons/icon48.png, icons/icon128.png 均存在
+[PASS] B7      content_scripts.js 文件存在
+         → content.js 均存在
+[PASS] B8      popup.html 引用的资源存在
+         → popup.js, popup.css 均存在
+[PASS] C1      DEFAULTS key 集合一致（content.js ↔ popup.js）
+         → {master, jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] C2      auto_ 前缀键集合一致且与 DEFAULTS 对应
+         → content.js: {auto_master, auto_jump, auto_sound, auto_nopause, auto_shuffle, auto_loop, auto_fullscreen}；popup
+           .js: {auto_master, auto_jump, auto_sound, auto_nopause, auto_shuffle, auto_loop, auto_fullscreen}
+[PASS] C3      SUB_KEYS 集合一致（content.js ↔ popup.js）
+         → {jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] C4      LABELS key 集合一致（content.js ↔ popup.js）
+         → {master, jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] D1      popup.js 引用的 DOM id 均存在于 popup.html
+         → 8 处引用 / 8 个 id 全部命中: toggleGrid, masterBtn, masterDot, lockHint, allOn, allOff, pageState, openSite
+[FAIL] E1      innerHTML 赋值次数 ≤1 且仅初始化
+         → 共 2 处 innerHTML 赋值，其中 2 处在定时器/观察器热路径内且非初始化函数: content.js:137 @applyVirtualFullscreen()（热路径）；content.js:251 @re
+           freshUI()（热路径）
+[FAIL] E2      热路径内无 querySelectorAll('button')
+         → 共 1 处，其中 1 处在定时器路径内且无守卫保护（每次 tick 执行）: content.js:347 @autoMaintenance()
+[FAIL] E3      innerText 使用次数为 0
+         → 共 1 处 .innerText（会触发强制布局/回流，应改 textContent）: content.js:348 @autoMaintenance()
+[FAIL] E4      MutationObserver 已节流或非 subtree
+         → observe{childList:true, subtree:true} @content.js:367：subtree:true 全文档监听且无 rAF/setTimeout 合并；回调内 document.quer
+           ySelector 全页查询、回调内 addEventListener、回调可达渲染/写入函数: evaluateVideo, showPanelNotification, refreshUI, createPanel,
+            applySettingSideEffects
+[FAIL] E5      周期定时器(≤1000ms)内无 DOM 写入/全页查询
+         → setInterval(1000ms) @content.js:356 入口函数[autoMaintenance, getLatestSettings]：每次 tick 必然执行 → DOM 写入 0 处、全页查询 2 
+           处（content.js:347 @autoMaintenance()）（content.js:334 @autoMaintenance()）；受 if/早退/缓存/diff 保护（非每 tick）→ DOM 写入 14
+            处、全页查询 2 处（写入示例: content.js:135 @applyVirtualFullscreen()、content.js:137 @applyVirtualFullscreen()、content.js
+           :146 @applyVirtualFullscreen()）；路径可达函数[autoMaintenance, removeVirtualFullscreen, refreshUI, getLatestSettings,
+            createPanel, disableAllSubs, showPanelNotification, stopCountdown, persist, storeKey, enableAllSubs, saveSett
+           ing, applySettingSideEffects, applyVirtualFullscreen, evaluateVideo, startCountdown, run]；自调度 setTimeout 链(100
+           0ms) @content.js:321 入口函数[run, evaluateVideo, refreshUI, getLatestSettings]：每次 tick 必然执行 → DOM 写入 2 处（content.
+           js:223 @refreshUI()、content.js:251 @refreshUI()）、全页查询 1 处（content.js:285 @evaluateVideo()）；受 if/早退/缓存/diff 保护（
+           非每 tick）→ DOM 写入 7 处、全页查询 1 处（写入示例: content.js:154 @removeVirtualFullscreen()、content.js:157 @removeVirtualFul
+           lscreen()、content.js:195 @createPanel()）；路径可达函数[run, showPanelNotification, refreshUI, getLatestSettings, crea
+           tePanel, disableAllSubs, removeVirtualFullscreen, stopCountdown, persist, storeKey, enableAllSubs, saveSetting
+           , applySettingSideEffects, evaluateVideo, startCountdown]
+[WARN] E6      ≤1000ms 定时器路径内无 document 全页查询
+         → 共 2 处无保护的 document.querySelector（每次 tick 都执行，建议缓存 video 引用）: content.js:285 @evaluateVideo()、content.js:334 @a
+           utoMaintenance()
+[PASS] F1      关键功能标记保留（启发式）
+         → 页面限定 /playlists、监听 popup 设置变更、Escape 退出全屏、派发跳过按键、Shuffle/Loop 按钮状态判断、音量锁定、DOM 变化监听、虚拟全屏样式节点
+----------------------------------------------------------------
+汇总: PASS 17 / FAIL 5 / WARN 1  (共 23 项)
+结论: FAIL — 不达标项: E1, E2, E3, E4, E5
+================================================================
+
+判定规则说明（静态启发式，不执行插件代码）:
+  · A 语法：node --check；B manifest 字段与引用文件存在性；
+  · C 键名契约：DEFAULTS / auto_<key> / SUB_KEYS / LABELS 在 content.js 与 popup.js 间集合相等；
+  · D DOM id：popup.js 的 getElementById / querySelector(#id) 目标必须存在于 popup.html 或由 popup.js 自建；
+  · E1 严格模式：定时器 / MutationObserver / rAF 可达链上出现非初始化函数的 innerHTML|outerHTML|insertAdjacentHTML 即 FAIL；
+  · E2/E5/E6 守卫感知：区分「每次 tick 必然执行」（无条件，FAIL）与「受 if / else / 三元 / && / || / case /
+    快照 diff 早退 / 缓存 TTL 早退 / isConnected 缓存 保护」（非每 tick，仅 WARN 提示）；
+  · E4：subtree:true 且回调未节流、且回调本身有 DOM 写入/全页查询/可达渲染函数 → FAIL；回调仅置脏标记 → WARN；
+  · F1：关键功能标记保留（/playlists、storage.onChanged、Escape、KeyboardEvent、aria-pressed、volume、
+    MutationObserver、auto-fullscreen-style），仅作回归提示，缺失只记 WARN。
+  · 已知局限：不执行代码；无分号写法下 if 单语句范围可能偏大；E2 仅统计定时器路径，观察器路径由 E4 覆盖。
+  · 自检：verify.js 已用「合规夹具」（23 项全 PASS）与「注入缺陷夹具」（E1/E4/E5 转 FAIL）双向验证。
+

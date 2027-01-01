@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PMV Haven 助手</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <div class="wrap">
+        <header class="head">
+            <div class="brand">
+                <span class="dot" id="masterDot"></span>
+                <div class="brand-text">
+                    <h1>PMV HAVEN</h1>
+                    <p>极致播放自动化助手 · v5.0.0</p>
+                </div>
+            </div>
+            <button id="masterBtn" class="master-btn" type="button">总开关</button>
+        </header>
+
+        <div class="section-title">
+            <span>子功能</span>
+            <span id="lockHint" class="lock-hint">总开关已关闭，子功能锁死</span>
+        </div>
+
+        <main class="grid" id="toggleGrid">
+            <!-- 开关项由 popup.js 渲染，顺序与原 MENU_ORDER 一致 -->
+        </main>
+
+        <div class="bulk">
+            <button id="allOn" class="bulk-btn on" type="button">⚡ 一键开启</button>
+            <button id="allOff" class="bulk-btn off" type="button">❄️ 一键关闭</button>
+        </div>
+
+        <footer class="foot">
+            <div id="pageState" class="page-state">正在检查当前标签页…</div>
+            <a id="openSite" class="link" href="https://pmvhaven.com/playlists" target="_blank" rel="noopener">打开播放列表页 ↗</a>
+        </footer>
+    </div>
+    <script src="popup.js"></script>
+</body>
+</html>

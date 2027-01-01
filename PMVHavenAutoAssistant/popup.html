@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PMV Haven 助手</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <div class="wrap is-loading" id="wrap">
+        <!-- 首帧骨架：storage / 标签页状态就绪前显示，避免“默认态 → 真实态”的闪烁 -->
+        <div class="skeleton" aria-hidden="true">
+            <div class="sk-head">
+                <span class="sk sk-dot"></span>
+                <span class="sk sk-title"></span>
+                <span class="sk sk-btn"></span>
+            </div>
+            <div class="sk-section"><span class="sk"></span><span class="sk sk-short"></span></div>
+            <div class="sk-grid">
+                <span class="sk sk-tile"></span>
+                <span class="sk sk-tile"></span>
+                <span class="sk sk-tile"></span>
+                <span class="sk sk-tile"></span>
+                <span class="sk sk-tile"></span>
+                <span class="sk sk-tile"></span>
+            </div>
+            <div class="sk-bulk"><span class="sk"></span><span class="sk"></span></div>
+            <div class="sk-foot"><span class="sk"></span><span class="sk sk-short"></span></div>
+        </div>
+
+        <div class="stage" id="stage">
+            <header class="head">
+                <div class="brand">
+                    <span class="dot" id="masterDot" aria-hidden="true"></span>
+                    <div class="brand-text">
+                        <h1>PMV HAVEN</h1>
+                        <p>极致播放自动化助手 · v1.1.0</p>
+                    </div>
+                </div>
+                <button id="masterBtn" class="master-btn" type="button" aria-pressed="true" aria-label="总开关：开，点击关闭">总开关</button>
+            </header>
+
+            <div class="section-title">
+                <span class="section-label">子功能</span>
+                <span class="section-tools">
+                    <span id="lockHint" class="lock-hint">总开关已关闭，子功能锁死</span>
+                    <button id="resetBtn" class="mini-btn" type="button" title="全部恢复为默认（开启）" aria-label="恢复默认设置，全部开启">恢复默认</button>
+                </span>
+            </div>
+
+            <main class="grid" id="toggleGrid">
+                <!-- 开关项由 popup.js 渲染，顺序与原 MENU_ORDER 一致 -->
+            </main>
+
+            <div class="bulk">
+                <button id="allOn" class="bulk-btn on" type="button">⚡ 一键开启</button>
+                <button id="allOff" class="bulk-btn off" type="button">❄️ 一键关闭</button>
+            </div>
+
+            <footer class="foot">
+                <div id="pageState" class="page-state" role="status" aria-live="polite">正在检查当前标签页…</div>
+                <a id="openSite" class="link" href="https://pmvhaven.com/playlists">打开播放列表页 →</a>
+            </footer>
+        </div>
+    </div>
+    <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# 系统与编辑器产物
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# 打包产物（由 release 流程生成）
+*.zip
+
+# 本地临时与运行产物
+.workbuddy/
+node_modules/
+*.log
+
+# 历史报告是溯源材料，保留入库；无头浏览器临时 profile 不入库
+verify/harness/.tmp/
+verify/harness/tmp/

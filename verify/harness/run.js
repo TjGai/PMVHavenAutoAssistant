@@ -1,0 +1,1158 @@
+#!/usr/bin/env node
+/* =========================================================================
+ * PMV Haven Auto Assistant — 无头 Chrome 行为验证（零依赖，Node >= 22）
+ *
+ * 用法:
+ *   node verify/harness/run.js [--target <插件目录>] [--label v1.1.0]
+ *                              [--report verify/behavior-report.txt]
+ *                              [--chrome <Chrome 可执行文件>]
+ *
+ * 原理:
+ *   1) 本地 127.0.0.1 HTTP 桩服务：任意 pathname 返回同一份桩页（/home、/playlists/<id>），
+ *      使 history.pushState 可以在同源下真实切换路由；/content.js 直接透传插件源码。
+ *   2) 桩页先加载 probe.js（mock chrome.storage/runtime + DOM/定时器打点），
+ *      再以普通 <script> 加载 content.js（等价于扩展在页面里注入）。
+ *   3) 通过 Chrome DevTools Protocol（Node 内置 WebSocket）驱动页面、读取实测数据。
+ *
+ * 覆盖:
+ *   S1 SPA 首次进入：/home 3s 无面板 → pushState /playlists/<id> → 面板自动出现（含耗时）
+ *   S2 离开路由：面板隐藏、全屏标记移除、style disabled、心跳停止（S2a/S2b）；
+ *      附加鲁棒性：离开后旧 video 的 pause 事件（S2c）与站点卸载 video 节点（S2d）是否让面板复显/重新全屏
+ *   S3 全屏抗重写：每 300ms 重写 className 持续 6s，100ms 采样 position/rect/attr
+ *   S4 属性守护：removeAttribute('data-pmv-fs') 后补回耗时
+ *   S5 多 video 选择：小尺寸 paused 预览 + 大尺寸 playing 主播放器
+ *   S6 回归：innerHTML 写入次数 / style 创建次数 / innerText 访问次数 / 倒计时 keydown n / Esc 退出全屏
+ *   S7 附加：再次进入 /playlists 引擎重启（S7a）、再次离开仍正确清理（S7b）
+ *   S8 附加：同一 /playlists 前缀内切换路由（resetForRouteChange → unbindVideo + 重新绑定）全屏/心跳稳定
+ * ========================================================================= */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+const argv = process.argv.slice(2);
+function opt(name, def) {
+    const i = argv.indexOf('--' + name);
+    if (i >= 0 && i + 1 < argv.length) return argv[i + 1];
+    return def;
+}
+const HARNESS_DIR = __dirname;
+const TARGET = path.resolve(opt('target', path.join(HARNESS_DIR, '..', '..', 'PMVHavenAutoAssistant')));
+const REPORT_FILE = path.resolve(opt('report', path.join(HARNESS_DIR, '..', 'behavior-report.txt')));
+const LABEL = opt('label', '');
+const CHROME = opt('chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------
+// 页面侧探针函数（toString 后注入页面执行；函数内不得引用 Node 侧闭包变量）
+// ---------------------------------------------------------------------------
+const P = {
+    // 观察 #v-monitor-haven 是否出现且可见（display !== none）
+    observePanel: function observePanel(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            var seen = false, firstAt = -1, samples = 0, lastDisplay = null, lastExists = false;
+            var iv = setInterval(function () {
+                samples++;
+                var p = document.getElementById('v-monitor-haven');
+                lastExists = !!p;
+                lastDisplay = p ? getComputedStyle(p).display : null;
+                if (p && lastDisplay !== 'none' && !seen) { seen = true; firstAt = performance.now() - t0; }
+                if (performance.now() - t0 >= opts.durMs) {
+                    clearInterval(iv);
+                    resolve({
+                        seen: seen, firstAtMs: firstAt < 0 ? null : +firstAt.toFixed(1), samples: samples,
+                        lastDisplay: lastDisplay, lastExists: lastExists, pathname: location.pathname,
+                        intervals: window.__probe.activeDelays(), elapsed: +(performance.now() - t0).toFixed(1)
+                    });
+                }
+            }, 25);
+        });
+    },
+
+    // pushState 后等待面板出现且可见，返回耗时（ms）
+    pushAndWaitPanel: function pushAndWaitPanel(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            history.pushState({}, '', opts.to);
+            var createdAt = -1;
+            var iv = setInterval(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var dt = performance.now() - t0;
+                if (p && createdAt < 0) createdAt = dt;
+                var disp = p ? getComputedStyle(p).display : null;
+                if (p && disp !== 'none') {
+                    clearInterval(iv);
+                    var r = p.getBoundingClientRect();
+                    var titleEl = p.querySelector('span');
+                    resolve({
+                        appeared: true, ms: +dt.toFixed(1), createdMs: +createdAt.toFixed(1), display: disp,
+                        pathname: location.pathname, intervals: window.__probe.activeDelays(),
+                        panelRect: { w: Math.round(r.width), h: Math.round(r.height) },
+                        title: titleEl ? titleEl.textContent : null
+                    });
+                } else if (dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({ appeared: false, ms: +dt.toFixed(1), exists: !!p, display: disp, pathname: location.pathname, intervals: window.__probe.activeDelays() });
+                }
+            }, 10);
+        });
+    },
+
+    // 向 #stage 追加一个真正在播放的 video（canvas.captureStream → srcObject → play()）
+    addPlayingVideo: async function addPlayingVideo(opts) {
+        var cv = document.createElement('canvas'); cv.width = 320; cv.height = 180; cv.style.display = 'none';
+        document.body.appendChild(cv);
+        var ctx = cv.getContext('2d'); var k = 0;
+        var paint = setInterval(function () { ctx.fillStyle = (k++ % 2) ? '#204060' : '#604020'; ctx.fillRect(0, 0, 320, 180); }, 100);
+        var v = document.createElement('video');
+        v.id = opts.id; v.setAttribute('playsinline', ''); v.muted = true;
+        v.style.width = opts.w + 'px'; v.style.height = opts.h + 'px'; v.style.background = '#000';
+        document.getElementById('stage').appendChild(v);
+        v.__paintTimer = paint;
+        v.srcObject = cv.captureStream(15);
+        var playErr = null;
+        try { await v.play(); } catch (e) { playErr = String(e); }
+        var t0 = performance.now();
+        return await new Promise(function (resolve) {
+            var iv = setInterval(function () {
+                var dt = performance.now() - t0;
+                if (!v.paused && v.readyState >= 2 && v.currentTime > 0) {
+                    clearInterval(iv);
+                    resolve({ ok: true, paused: v.paused, readyState: v.readyState, currentTime: +v.currentTime.toFixed(3), muted: v.muted, volume: v.volume, videoWidth: v.videoWidth, playErr: playErr, ms: +dt.toFixed(1) });
+                } else if (dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({ ok: false, paused: v.paused, readyState: v.readyState, currentTime: v.currentTime, muted: v.muted, playErr: playErr, ms: +dt.toFixed(1) });
+                }
+            }, 50);
+        });
+    },
+
+    waitPlaying: function waitPlaying(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            var iv = setInterval(function () {
+                var v = document.getElementById(opts.id);
+                var dt = performance.now() - t0;
+                if (v && !v.paused && v.readyState >= 2 && v.currentTime > 0) {
+                    clearInterval(iv);
+                    resolve({ ok: true, paused: v.paused, readyState: v.readyState, currentTime: +v.currentTime.toFixed(2), muted: v.muted, ms: +dt.toFixed(1) });
+                } else if (dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({ ok: false, paused: v ? v.paused : null, readyState: v ? v.readyState : null, currentTime: v ? v.currentTime : null, muted: v ? v.muted : null, playErr: window.__playError || null, ms: +dt.toFixed(1) });
+                }
+            }, 50);
+        });
+    },
+
+    // 等待指定 video 出现 data-pmv-fs="1"
+    waitFsMark: function waitFsMark(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            var iv = setInterval(function () {
+                var v = document.getElementById(opts.id);
+                var st = document.getElementById('auto-fullscreen-style');
+                var p = document.getElementById('v-monitor-haven');
+                var dt = performance.now() - t0;
+                if (v && v.getAttribute('data-pmv-fs') === '1') {
+                    clearInterval(iv);
+                    var cs = getComputedStyle(v); var r = v.getBoundingClientRect();
+                    resolve({
+                        marked: true, ms: +dt.toFixed(1), attr: '1', position: cs.position,
+                        rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+                        viewport: { w: innerWidth, h: innerHeight },
+                        styleExists: !!st, styleDisabled: st ? st.disabled : null,
+                        styleText: st ? st.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) : null,
+                        panelDisplay: p ? getComputedStyle(p).display : null,
+                        paused: v.paused, readyState: v.readyState, currentTime: +v.currentTime.toFixed(2)
+                    });
+                } else if (dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({
+                        marked: false, ms: +dt.toFixed(1), attr: v ? v.getAttribute('data-pmv-fs') : null,
+                        styleExists: !!st, styleDisabled: st ? st.disabled : null,
+                        panelDisplay: p ? getComputedStyle(p).display : null,
+                        paused: v ? v.paused : null, readyState: v ? v.readyState : null,
+                        currentTime: v ? +v.currentTime.toFixed(2) : null
+                    });
+                }
+            }, 20);
+        });
+    },
+
+    // 每 rewriteMs 重写 video.className，持续 totalMs；每 sampleMs 采样是否仍为 fixed 全屏
+    flickerTest: function flickerTest(opts) {
+        return new Promise(function (resolve) {
+            var v = document.getElementById(opts.id);
+            var st = document.getElementById('auto-fullscreen-style');
+            var samples = []; var rewrites = 0; var n = 0;
+            var rw = setInterval(function () { v.className = 'react-re-render-' + (++n); rewrites++; }, opts.rewriteMs);
+            var t0 = performance.now();
+            var sm = setInterval(function () {
+                var cs = getComputedStyle(v); var r = v.getBoundingClientRect();
+                var full = cs.position === 'fixed' && r.width >= innerWidth - 1 && r.height >= innerHeight - 1 && Math.abs(r.left) <= 1 && Math.abs(r.top) <= 1;
+                samples.push({ t: Math.round(performance.now() - t0), pos: cs.position, w: Math.round(r.width), h: Math.round(r.height), attr: v.getAttribute('data-pmv-fs'), cls: v.className, full: full });
+                if (performance.now() - t0 >= opts.totalMs) {
+                    clearInterval(sm); clearInterval(rw);
+                    var notFixed = samples.filter(function (s) { return s.pos !== 'fixed'; }).length;
+                    var notFull = samples.filter(function (s) { return !s.full; }).length;
+                    var attrMissing = samples.filter(function (s) { return s.attr !== '1'; }).length;
+                    var ws = samples.map(function (s) { return s.w; }), hs = samples.map(function (s) { return s.h; });
+                    resolve({
+                        samples: samples.length, rewrites: rewrites, notFixed: notFixed, notFull: notFull, flickers: notFull,
+                        attrMissing: attrMissing, allAttr1: attrMissing === 0,
+                        uniquePositions: Array.from(new Set(samples.map(function (s) { return s.pos; }))),
+                        minW: Math.min.apply(null, ws), maxW: Math.max.apply(null, ws),
+                        minH: Math.min.apply(null, hs), maxH: Math.max.apply(null, hs),
+                        viewport: { w: innerWidth, h: innerHeight },
+                        finalClass: v.className, styleDisabled: st ? st.disabled : null,
+                        first3: samples.slice(0, 3), last2: samples.slice(-2)
+                    });
+                }
+            }, opts.sampleMs);
+        });
+    },
+
+    // 连续多次 removeAttribute('data-pmv-fs')，测量补回耗时
+    attrGuardTrials: async function attrGuardTrials(opts) {
+        var v = document.getElementById(opts.id);
+        var out = [];
+        for (var i = 0; i < opts.trials; i++) {
+            var t0 = performance.now();
+            v.removeAttribute('data-pmv-fs');
+            var res = await new Promise(function (resolve) {
+                var check = function () {
+                    if (v.getAttribute('data-pmv-fs') === '1') resolve({ restored: true, ms: +(performance.now() - t0).toFixed(2) });
+                    else if (performance.now() - t0 > 500) resolve({ restored: false, ms: +(performance.now() - t0).toFixed(2) });
+                    else setTimeout(check, 0);
+                };
+                check();
+            });
+            out.push(res);
+            await new Promise(function (r) { setTimeout(r, 120); });
+        }
+        return {
+            trials: out,
+            maxMs: Math.max.apply(null, out.map(function (o) { return o.ms; })),
+            allRestored: out.every(function (o) { return o.restored; }),
+            finalAttr: v.getAttribute('data-pmv-fs'),
+            finalPosition: getComputedStyle(v).position
+        };
+    },
+
+    // pushState 离开 /playlists，等待「面板 display none + 标记移除 + style.disabled」
+    leaveRoute: function leaveRoute(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            history.pushState({}, '', opts.to);
+            var iv = setInterval(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var v = document.getElementById(opts.id);
+                var st = document.getElementById('auto-fullscreen-style');
+                var dt = performance.now() - t0;
+                var panelHidden = !!p && p.style.display === 'none';
+                var markGone = !!v && !v.hasAttribute('data-pmv-fs');
+                var styleOff = !!st && st.disabled === true;
+                if ((panelHidden && markGone && styleOff) || dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({
+                        ok: panelHidden && markGone && styleOff, ms: +dt.toFixed(1),
+                        panelInlineDisplay: p ? p.style.display : null,
+                        panelComputedDisplay: p ? getComputedStyle(p).display : null,
+                        markGone: markGone, styleDisabled: st ? st.disabled : null,
+                        position: v ? getComputedStyle(v).position : null,
+                        pathname: location.pathname, intervals: window.__probe.activeDelays()
+                    });
+                }
+            }, 10);
+        });
+    },
+
+    // 离开路由后继续重写 className，验证引擎已停止（不回写标记、不弹面板、position 非 fixed）
+    afterLeaveStability: function afterLeaveStability(opts) {
+        return new Promise(function (resolve) {
+            var v = document.getElementById(opts.id);
+            var k = 0, markReadded = false, panelShown = false, nonStatic = '';
+            var rw = setInterval(function () { v.className = 'after-leave-' + (++k); }, opts.rewriteMs);
+            var t0 = performance.now();
+            var chk = setInterval(function () {
+                if (v.hasAttribute('data-pmv-fs')) markReadded = true;
+                var p = document.getElementById('v-monitor-haven');
+                if (p && getComputedStyle(p).display !== 'none') panelShown = true;
+                var pos = getComputedStyle(v).position;
+                if (pos !== 'static') nonStatic = pos;
+                if (performance.now() - t0 >= opts.durMs) {
+                    clearInterval(rw); clearInterval(chk);
+                    resolve({
+                        markReadded: markReadded, panelShown: panelShown, nonStaticPositionSeen: nonStatic || null,
+                        position: getComputedStyle(v).position,
+                        styleDisabled: document.getElementById('auto-fullscreen-style').disabled,
+                        intervals: window.__probe.activeDelays(), pathname: location.pathname, rewrites: k,
+                        elapsed: +(performance.now() - t0).toFixed(1)
+                    });
+                }
+            }, 50);
+        });
+    },
+
+    // 同一 /playlists 前缀内切换路由（/playlists/a → /playlists/b，触发 resetForRouteChange → unbindVideo + 重新绑定）
+    samePrefixRouteChange: function samePrefixRouteChange(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            history.pushState({}, '', opts.to);
+            var v = document.getElementById(opts.id);
+            var st = document.getElementById('auto-fullscreen-style');
+            var p = document.getElementById('v-monitor-haven');
+            var samples = 0, markedSamples = 0, fixedSamples = 0, styleOnSamples = 0, panelShownSamples = 0, hbSamples = 0;
+            var iv = setInterval(function () {
+                var dt = performance.now() - t0;
+                samples++;
+                if (v.getAttribute('data-pmv-fs') === '1') markedSamples++;
+                if (getComputedStyle(v).position === 'fixed') fixedSamples++;
+                if (st && st.disabled === false) styleOnSamples++;
+                if (p && getComputedStyle(p).display !== 'none') panelShownSamples++;
+                if (window.__probe.activeDelays().indexOf(1000) >= 0) hbSamples++;
+                if (dt >= opts.durMs) {
+                    clearInterval(iv);
+                    resolve({
+                        durMs: opts.durMs, samples: samples, markedSamples: markedSamples, fixedSamples: fixedSamples,
+                        styleOnSamples: styleOnSamples, panelShownSamples: panelShownSamples, hbSamples: hbSamples,
+                        pathname: location.pathname, intervals: window.__probe.activeDelays(),
+                        attr: v.getAttribute('data-pmv-fs'), styleDisabled: st ? st.disabled : null,
+                        position: getComputedStyle(v).position, paused: v.paused, currentTime: +v.currentTime.toFixed(2),
+                        errors: window.__probe.errors.slice()
+                    });
+                }
+            }, 50);
+        });
+    },
+
+    // 离开路由后，模拟站点暂停/卸载播放器（pause 事件），观察面板是否重新出现
+    pauseAfterLeave: function pauseAfterLeave(opts) {
+        return new Promise(function (resolve) {
+            var v = document.getElementById(opts.id);
+            var p = document.getElementById('v-monitor-haven');
+            var before = p ? p.style.display : null;
+            var pausedBefore = v.paused;
+            var seenEvents = [];
+            var rec = function (e) { seenEvents.push(e.type + '@' + Math.round(performance.now() - t0)); };
+            ['pause', 'playing', 'emptied', 'waiting', 'volumechange'].forEach(function (t) { v.addEventListener(t, rec); });
+            var t0 = performance.now();
+            try { v.pause(); } catch (e) { /* ignore */ }
+            try { v.dispatchEvent(new Event('pause')); } catch (e) { /* ignore */ }
+            var inlineRightAfterDispatch = p ? p.style.display : null;
+            var shownAt = -1, panelText = '', panelInline = before, panelComputed = null;
+            var trace = [];
+            var iv = setInterval(function () {
+                var dt = performance.now() - t0;
+                if (p) {
+                    panelInline = p.style.display;
+                    panelComputed = getComputedStyle(p).display;
+                    if (!trace.length || trace[trace.length - 1].d !== panelInline) trace.push({ t: Math.round(dt), d: panelInline });
+                    if (panelInline !== 'none' && shownAt < 0) { shownAt = dt; panelText = p.textContent.replace(/\s+/g, ' ').trim().slice(0, 120); }
+                }
+                if (dt >= opts.durMs) {
+                    clearInterval(iv);
+                    var st = document.getElementById('auto-fullscreen-style');
+                    resolve({
+                        durMs: opts.durMs, before: before, pausedBefore: pausedBefore, pausedAfter: v.paused,
+                        inlineRightAfterDispatch: inlineRightAfterDispatch, seenEvents: seenEvents, displayTrace: trace,
+                        shownAt: shownAt < 0 ? null : +shownAt.toFixed(1),
+                        panelInline: panelInline, panelComputed: panelComputed, panelText: panelText,
+                        fsAttrAtEnd: v.getAttribute('data-pmv-fs'),
+                        styleDisabledAtEnd: st ? st.disabled : null,
+                        positionAtEnd: getComputedStyle(v).position,
+                        rectAtEnd: (function () { var r = v.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })(),
+                        pathname: location.pathname, intervals: window.__probe.activeDelays()
+                    });
+                }
+            }, 5);
+        });
+    },
+
+    // 离开路由后模拟站点卸载播放器（移除 video 节点），观察面板是否重新出现
+    removeAfterLeave: function removeAfterLeave(opts) {
+        return new Promise(function (resolve) {
+            var v = document.getElementById(opts.id);
+            var p = document.getElementById('v-monitor-haven');
+            var before = p ? p.style.display : null;
+            var pausedBefore = v ? v.paused : null;
+            var seenEvents = [];
+            var t0 = performance.now();
+            ['pause', 'emptied', 'abort', 'waiting', 'volumechange', 'loadstart', 'suspend'].forEach(function (t) {
+                v.addEventListener(t, function (e) { seenEvents.push(e.type + '@' + Math.round(performance.now() - t0)); });
+            });
+            try { v.remove(); } catch (e) { /* ignore */ }
+            var shownAt = -1, panelText = '', panelInline = before, panelComputed = null;
+            var iv = setInterval(function () {
+                var dt = performance.now() - t0;
+                if (p) {
+                    panelInline = p.style.display;
+                    panelComputed = getComputedStyle(p).display;
+                    if (panelInline !== 'none' && shownAt < 0) { shownAt = dt; panelText = p.textContent.replace(/\s+/g, ' ').trim().slice(0, 120); }
+                }
+                if (dt >= opts.durMs) {
+                    clearInterval(iv);
+                    resolve({
+                        durMs: opts.durMs, before: before, pausedBefore: pausedBefore, shownAt: shownAt < 0 ? null : +shownAt.toFixed(1),
+                        panelInline: panelInline, panelComputed: panelComputed, panelText: panelText, seenEvents: seenEvents,
+                        videoConnected: v.isConnected, pathname: location.pathname, intervals: window.__probe.activeDelays()
+                    });
+                }
+            }, 20);
+        });
+    },
+
+    // 再次 pushState 进入 /playlists，等待引擎重启（1000ms 心跳 + 全屏标记重新应用）
+    reenterAndWaitEngine: function reenterAndWaitEngine(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            history.pushState({}, '', opts.to);
+            var iv = setInterval(function () {
+                var v = document.getElementById(opts.id);
+                var p = document.getElementById('v-monitor-haven');
+                var delays = window.__probe.activeDelays();
+                var dt = performance.now() - t0;
+                var hb = delays.indexOf(1000) >= 0;
+                var marked = !!(v && v.getAttribute('data-pmv-fs') === '1');
+                if ((hb && marked) || dt > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({
+                        ok: hb && marked, ms: +dt.toFixed(1), heartbeat: hb, marked: marked, intervals: delays,
+                        pathname: location.pathname, panelDisplay: p ? getComputedStyle(p).display : null,
+                        position: v ? getComputedStyle(v).position : null
+                    });
+                }
+            }, 10);
+        });
+    },
+
+    // 多 video 观察：标记落在哪个 video 上
+    observeMultiMarks: function observeMultiMarks(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            var rec = { durMs: opts.durMs, mainMarked: 0, previewMarked: 0, neither: 0, both: 0, samples: 0, seq: [] };
+            var iv = setInterval(function () {
+                var m = document.getElementById(opts.mainId), pv = document.getElementById(opts.previewId);
+                var mm = !!(m && m.getAttribute('data-pmv-fs') === '1');
+                var pm = !!(pv && pv.getAttribute('data-pmv-fs') === '1');
+                rec.samples++;
+                if (mm && !pm) rec.mainMarked++; else if (!mm && pm) rec.previewMarked++; else if (!mm && !pm) rec.neither++; else rec.both++;
+                var cur = mm ? 'main' : (pm ? 'preview' : 'none');
+                if (!rec.seq.length || rec.seq[rec.seq.length - 1].v !== cur) rec.seq.push({ t: Math.round(performance.now() - t0), v: cur });
+                if (performance.now() - t0 >= opts.durMs) { clearInterval(iv); resolve(rec); }
+            }, opts.sampleMs);
+        });
+    },
+
+    videoStates: function videoStates(opts) {
+        return {
+            viewport: { w: innerWidth, h: innerHeight },
+            initialRects: window.__initialRects || null,
+            videos: opts.ids.map(function (id) {
+                var v = document.getElementById(id);
+                if (!v) return { id: id, missing: true };
+                var r = v.getBoundingClientRect(); var cs = getComputedStyle(v);
+                return {
+                    id: id, paused: v.paused, readyState: v.readyState, currentTime: +v.currentTime.toFixed(2),
+                    muted: v.muted, volume: v.volume, fsAttr: v.getAttribute('data-pmv-fs'), className: v.className,
+                    rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+                    position: cs.position, display: cs.display
+                };
+            })
+        };
+    },
+
+    // 等待第一次 'n' keydown（倒计时跳过）
+    waitFirstKeyN: function waitFirstKeyN(opts) {
+        return new Promise(function (resolve) {
+            var t0 = performance.now();
+            var iv = setInterval(function () {
+                var ks = window.__probe.keyN;
+                if (ks.length >= 1) {
+                    clearInterval(iv);
+                    resolve({
+                        got: true, sinceEvalMs: +(performance.now() - t0).toFixed(1), tSincePageLoadMs: +ks[0].t.toFixed(1),
+                        key: ks[0].key, keyCode: ks[0].keyCode, bubbles: ks[0].bubbles, target: ks[0].target,
+                        count: ks.length, probeLoadedAt: +window.__probe.loadedAt.toFixed(1)
+                    });
+                } else if (performance.now() - t0 > opts.timeoutMs) {
+                    clearInterval(iv);
+                    resolve({ got: false, sinceEvalMs: +(performance.now() - t0).toFixed(1), count: 0, probeLoadedAt: +window.__probe.loadedAt.toFixed(1) });
+                }
+            }, 20);
+        });
+    },
+
+    regressionSnapshot: function regressionSnapshot() {
+        var v = document.getElementById('stuck-video');
+        var p = document.getElementById('v-monitor-haven');
+        var st = document.getElementById('auto-fullscreen-style');
+        return {
+            t: +performance.now().toFixed(1),
+            innerHTMLWrites: window.__probe.innerHTMLWrites.slice(),
+            styleCreateCount: window.__probe.styleCreateCount,
+            styleCreateStack: window.__probe.styleCreateStack.slice(),
+            innerTextOps: window.__probe.innerTextOps,
+            keyN: window.__probe.keyN.slice(),
+            keyNCount: window.__probe.keyN.length,
+            fsMark: v ? v.getAttribute('data-pmv-fs') : null,
+            styleDisabled: st ? st.disabled : null,
+            styleCount: document.querySelectorAll('style#auto-fullscreen-style').length,
+            panelCount: document.querySelectorAll('#v-monitor-haven').length,
+            panelDisplay: p ? getComputedStyle(p).display : null,
+            panelInlineDisplay: p ? p.style.display : null,
+            panelText: p ? p.textContent.replace(/\s+/g, ' ').trim().slice(0, 140) : null,
+            intervals: window.__probe.activeDelays(),
+            pathname: location.pathname,
+            errors: window.__probe.errors.slice()
+        };
+    },
+
+    escExit: function escExit() {
+        var v = document.getElementById('stuck-video');
+        var p = document.getElementById('v-monitor-haven');
+        var st = document.getElementById('auto-fullscreen-style');
+        var before = {
+            fsMark: v ? v.getAttribute('data-pmv-fs') : null, styleDisabled: st ? st.disabled : null,
+            panelDisplay: p ? getComputedStyle(p).display : null, position: v ? getComputedStyle(v).position : null
+        };
+        var target = document.activeElement || document.body;
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+        return {
+            dispatchedOn: target === document.body ? 'body' : target.tagName,
+            before: before,
+            after: {
+                fsMark: v ? v.getAttribute('data-pmv-fs') : null, styleDisabled: st ? st.disabled : null,
+                panelDisplay: p ? getComputedStyle(p).display : null, panelInlineDisplay: p ? p.style.display : null,
+                position: v ? getComputedStyle(v).position : null,
+                panelText: p ? p.textContent.replace(/\s+/g, ' ').trim().slice(0, 140) : null
+            }
+        };
+    }
+};
+
+function callPage(fn, arg) {
+    return '(' + fn.toString() + ')(' + JSON.stringify(arg === undefined ? {} : arg) + ')';
+}
+
+// ---------------------------------------------------------------------------
+// 桩页 HTML / scenario.js
+// ---------------------------------------------------------------------------
+function pageHtml(kind) {
+    let stage = '';
+    let scenarioTag = '';
+    if (kind === 'multi') {
+        stage = '<video id="preview-video" class="preview" muted playsinline></video>' +
+            '<video id="main-video" class="main" playsinline></video>';
+        scenarioTag = '<script src="/scenario.js?kind=multi"></script>';
+    } else if (kind === 'stuck') {
+        stage = '<video id="stuck-video" class="main" playsinline></video>';
+    }
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>PMV Haven harness</title>' +
+        '<style>' +
+        'html,body{margin:0;padding:0;background:#0b0b0b;color:#ddd;font:14px/1.4 -apple-system,sans-serif}' +
+        '#stage{position:relative;padding:8px}' +
+        'video{background:#000;display:block}' +
+        '#preview-video{width:160px;height:90px}' +
+        '#main-video{width:640px;height:360px}' +
+        '#stuck-video{width:640px;height:360px}' +
+        '</style></head><body>' +
+        '<div id="app"><div id="stage">' + stage + '</div></div>' +
+        '<script src="/probe.js"></script>' +
+        scenarioTag +
+        '<script src="/content.js"></script>' +
+        '</body></html>';
+}
+
+function scenarioJs(kind) {
+    if (kind !== 'multi') return '/* noop */';
+    return [
+        '(function () {',
+        '  var cv = document.createElement("canvas"); cv.width = 320; cv.height = 180; cv.style.display = "none";',
+        '  document.body.appendChild(cv);',
+        '  var ctx = cv.getContext("2d"), n = 0;',
+        '  setInterval(function () { ctx.fillStyle = (n++ % 2) ? "#204060" : "#604020"; ctx.fillRect(0, 0, 320, 180); }, 100);',
+        '  var v = document.getElementById("main-video");',
+        '  var pv = document.getElementById("preview-video");',
+        '  var mr = v.getBoundingClientRect(), pr = pv.getBoundingClientRect();',
+        '  window.__initialRects = { main: { w: Math.round(mr.width), h: Math.round(mr.height) }, preview: { w: Math.round(pr.width), h: Math.round(pr.height) } };',
+        '  v.srcObject = cv.captureStream(15);',
+        '  var p = v.play();',
+        '  if (p && p.catch) p.catch(function (e) { window.__playError = String(e); });',
+        '})();'
+    ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 极简 CDP 客户端（Node 22 内置 WebSocket / fetch）
+// ---------------------------------------------------------------------------
+class CDP {
+    constructor(wsUrl) {
+        this.wsUrl = wsUrl;
+        this.id = 0;
+        this.pending = new Map();
+        this.pageExceptions = [];
+        this.consoleErrors = [];
+        this.ws = null;
+    }
+    connect() {
+        return new Promise((resolve, reject) => {
+            const ws = new WebSocket(this.wsUrl);
+            this.ws = ws;
+            ws.addEventListener('open', () => resolve(this));
+            ws.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败: ' + this.wsUrl)));
+            ws.addEventListener('close', () => {
+                for (const [, p] of this.pending) p.reject(new Error('CDP WebSocket closed'));
+                this.pending.clear();
+            });
+            ws.addEventListener('message', (ev) => {
+                let msg;
+                try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)); } catch (e) { return; }
+                if (msg.id && this.pending.has(msg.id)) {
+                    const p = this.pending.get(msg.id);
+                    this.pending.delete(msg.id);
+                    if (msg.error) p.reject(new Error(msg.error.message + (msg.error.data ? ' — ' + msg.error.data : '')));
+                    else p.resolve(msg.result);
+                    return;
+                }
+                if (msg.method === 'Runtime.exceptionThrown') {
+                    const d = msg.params && msg.params.exceptionDetails;
+                    const desc = d && ((d.exception && (d.exception.description || d.exception.value)) || d.text);
+                    this.pageExceptions.push({ t: Date.now(), desc: String(desc).slice(0, 300) });
+                }
+                if (msg.method === 'Runtime.consoleAPICalled' && msg.params && msg.params.type === 'error') {
+                    const txt = (msg.params.args || []).map((a) => a.value !== undefined ? String(a.value) : (a.description || a.type)).join(' ');
+                    this.consoleErrors.push({ t: Date.now(), text: txt.slice(0, 300) });
+                }
+            });
+        });
+    }
+    send(method, params, timeoutMs) {
+        const id = ++this.id;
+        return new Promise((resolve, reject) => {
+            let timer = null;
+            const done = (fn) => (v) => { if (timer) clearTimeout(timer); fn(v); };
+            this.pending.set(id, { resolve: done(resolve), reject: done(reject) });
+            timer = setTimeout(() => {
+                if (this.pending.has(id)) { this.pending.delete(id); reject(new Error('CDP 超时: ' + method)); }
+            }, timeoutMs || 60000);
+            try {
+                this.ws.send(JSON.stringify({ id, method, params: params || {} }));
+            } catch (e) {
+                this.pending.delete(id);
+                clearTimeout(timer);
+                reject(e);
+            }
+        });
+    }
+    async evaluate(expression, timeoutMs) {
+        const r = await this.send('Runtime.evaluate', {
+            expression, awaitPromise: true, returnByValue: true, userGesture: true
+        }, timeoutMs || 60000);
+        if (r && r.exceptionDetails) {
+            const d = r.exceptionDetails;
+            const desc = (d.exception && (d.exception.description || d.exception.value)) || d.text || 'unknown';
+            throw new Error('页面脚本异常: ' + String(desc).split('\n').slice(0, 4).join(' | '));
+        }
+        return r && r.result ? r.result.value : undefined;
+    }
+    close() {
+        try { this.ws && this.ws.close(); } catch (e) { /* ignore */ }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 结果收集 / 报告
+// ---------------------------------------------------------------------------
+const results = [];
+function addResult(id, title, ok, detail, raw) {
+    results.push({ id, title, status: ok ? 'PASS' : 'FAIL', detail: detail || '', raw: raw === undefined ? null : raw });
+    const tag = ok ? 'PASS' : 'FAIL';
+    console.log('[' + tag + '] ' + id + ' ' + title);
+    if (detail) console.log('        → ' + detail);
+}
+
+const fmtJson = (v) => {
+    try { return JSON.stringify(v, null, 2); } catch (e) { return String(v); }
+};
+
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
+async function main() {
+    const contentFile = path.join(TARGET, 'content.js');
+    const manifestFile = path.join(TARGET, 'manifest.json');
+    if (!fs.existsSync(contentFile)) throw new Error('找不到插件 content.js: ' + contentFile);
+    if (!fs.existsSync(CHROME)) throw new Error('找不到 Chrome: ' + CHROME);
+    const contentBuf = fs.readFileSync(contentFile);
+    const contentSha = crypto.createHash('sha256').update(contentBuf).digest('hex');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const probeJs = fs.readFileSync(path.join(HARNESS_DIR, 'probe.js'), 'utf8');
+    const chromeVersion = (spawnSync(CHROME, ['--version'], { encoding: 'utf8' }).stdout || '').trim();
+
+    // ---- HTTP 桩服务 ----
+    const server = http.createServer((req, res) => {
+        const u = new URL(req.url, 'http://127.0.0.1');
+        if (u.pathname === '/probe.js') {
+            res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(probeJs);
+            return;
+        }
+        if (u.pathname === '/scenario.js') {
+            res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(scenarioJs(u.searchParams.get('kind') || ''));
+            return;
+        }
+        if (u.pathname === '/content.js') {
+            res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(contentBuf);
+            return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(pageHtml(u.searchParams.get('kind') || 'spa'));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    __server = server;
+    const port = server.address().port;
+    const base = 'http://127.0.0.1:' + port;
+
+    // ---- 启动 headless Chrome ----
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmv-harness-profile-'));
+    __profileDir = profileDir;
+    const chromeArgs = [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--remote-allow-origins=*',
+        '--no-sandbox',              // 宿主沙箱内 Chrome 自身沙箱无法初始化（sandbox initialization failed），仅测试环境使用
+        '--disable-dev-shm-usage',
+        '--user-data-dir=' + profileDir,
+        '--no-first-run', '--no-default-browser-check',
+        '--disable-gpu', '--mute-audio',
+        '--autoplay-policy=no-user-gesture-required',
+        '--window-size=1280,800',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-features=Translate',
+        'about:blank'
+    ];
+    const child = spawn(CHROME, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+    __child = child;
+    let chromeErr = '';
+    child.stderr.on('data', (d) => { chromeErr += String(d); });
+    const portFile = path.join(profileDir, 'DevToolsActivePort');
+    {
+        const t0 = Date.now();
+        while (!fs.existsSync(portFile)) {
+            if (child.exitCode !== null) throw new Error('Chrome 提前退出: ' + chromeErr.slice(-400));
+            if (Date.now() - t0 > 20000) throw new Error('Chrome 启动超时（DevToolsActivePort 未出现）: ' + chromeErr.slice(-400));
+            await sleep(50);
+        }
+    }
+    let devLines = [];
+    for (let i = 0; i < 60; i++) {
+        devLines = fs.readFileSync(portFile, 'utf8').trim().split('\n');
+        if (devLines.length >= 2) break;
+        await sleep(20);
+    }
+    const devPort = Number(devLines[0]);
+    let pageTarget = null;
+    for (let i = 0; i < 60 && !pageTarget; i++) {
+        try {
+            const list = await (await fetch('http://127.0.0.1:' + devPort + '/json/list')).json();
+            pageTarget = list.find((t) => t.type === 'page');
+        } catch (e) { /* retry */ }
+        if (!pageTarget) await sleep(100);
+    }
+    if (!pageTarget) throw new Error('未找到可用的 page target');
+
+    const cdp = new CDP(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.enable');
+
+    async function navigate(url) {
+        await cdp.send('Page.navigate', { url });
+        const t0 = Date.now();
+        while (Date.now() - t0 < 15000) {
+            try {
+                const st = await cdp.evaluate('({ ready: document.readyState, href: location.href, probe: !!(window.__probe && window.__probe.pageToken) })', 5000);
+                if (st && st.ready === 'complete' && st.href === url && st.probe) return st;
+            } catch (e) { /* 导航中执行上下文被销毁，重试 */ }
+            await sleep(40);
+        }
+        throw new Error('页面加载超时: ' + url);
+    }
+
+    const env = {
+        chrome: chromeVersion,
+        node: process.version,
+        target: TARGET,
+        pluginVersion: manifest.version,
+        contentSha256: contentSha,
+        base,
+        startedAt: new Date().toISOString()
+    };
+    console.log('环境: ' + chromeVersion + ' | ' + env.target + ' | content.js sha256:' + contentSha.slice(0, 16) + '…');
+
+    // =====================================================================
+    // 场景 A：SPA 路由 + 全屏抗重写 + 属性守护 + 离开路由
+    // =====================================================================
+    await navigate(base + '/home?kind=spa');
+    const tokenBefore = await cdp.evaluate('window.__probe.pageToken');
+
+    // ---- S1a：初始 /home，3s 内不得出现面板 ----
+    {
+        const r = await cdp.evaluate(callPage(P.observePanel, { durMs: 3000 }));
+        const engineTimers = r.intervals.filter((d) => d === 500 || d === 1000);
+        addResult('S1a', 'SPA 首次进入：初始 /home（非 /playlists）加载后 3s 内不出现面板 #v-monitor-haven',
+            r.seen === false && r.lastExists === false,
+            'pathname=' + r.pathname + '；观测 ' + r.elapsed + 'ms / ' + r.samples + ' 次采样：面板可见=' + r.seen + '，面板存在=' + r.lastExists +
+            '；活跃 interval(全量)=[' + r.intervals.join(',') + ']，其中引擎类(500/1000)=[' + engineTimers.join(',') + ']（仅 500ms 路由轮询，无 1000ms 心跳）',
+            r);
+    }
+
+    // ---- S1b：pushState 到 /playlists/<id>，3s 内面板必须出现且可见 ----
+    let s1bRaw = null;
+    {
+        const r = await cdp.evaluate(callPage(P.pushAndWaitPanel, { to: '/playlists/692f936e95322c2d4d26892f', timeoutMs: 3000 }));
+        s1bRaw = r;
+        const hasHeartbeat = r.intervals.indexOf(1000) >= 0;
+        addResult('S1b', 'SPA 首次进入：history.pushState → /playlists/692f936e95322c2d4d26892f（不刷新）后面板自动出现且可见',
+            r.appeared === true && r.ms <= 3000 && r.display !== 'none',
+            r.appeared
+                ? 'pushState 后 ' + r.ms + 'ms 面板可见（display=' + r.display + '；首次创建于 ' + r.createdMs + 'ms）；pathname=' + r.pathname +
+                  '；面板尺寸 ' + r.panelRect.w + '×' + r.panelRect.h + '；标题="' + r.title + '"；活跃 interval=[' + r.intervals.join(',') + ']，心跳 1000ms 已启动=' + hasHeartbeat
+                : 'pushState 后 ' + r.ms + 'ms 内面板未出现/不可见（exists=' + r.exists + '，display=' + r.display + '）',
+            r);
+    }
+
+    // ---- S1c：确认是客户端路由（无页面刷新） ----
+    {
+        const after = await cdp.evaluate('({ token: window.__probe.pageToken, navEntries: performance.getEntriesByType("navigation").length, pathname: location.pathname, href: location.href })');
+        addResult('S1c', 'SPA 路由切换为客户端跳转（无整页刷新）',
+            after.token === tokenBefore && after.navEntries === 1 && after.pathname === '/playlists/692f936e95322c2d4d26892f',
+            'pageToken 不变=' + (after.token === tokenBefore) + '；performance navigation 条目数=' + after.navEntries + '；pathname=' + after.pathname,
+            { tokenBefore, after });
+    }
+
+    // ---- 加入主播放器（真正在播放）----
+    const addVideo = await cdp.evaluate(callPage(P.addPlayingVideo, { id: 'main-video', w: 640, h: 360, timeoutMs: 6000 }));
+    console.log('        [setup] addPlayingVideo: ' + JSON.stringify(addVideo));
+
+    // ---- S3a：data-pmv-fs="1" 出现 + CSS 属性选择器生效 ----
+    let fsMark = null;
+    {
+        fsMark = await cdp.evaluate(callPage(P.waitFsMark, { id: 'main-video', timeoutMs: 8000 }));
+        const coversViewport = fsMark.marked && fsMark.rect.w >= fsMark.viewport.w - 1 && fsMark.rect.h >= fsMark.viewport.h - 1 && fsMark.rect.x === 0 && fsMark.rect.y === 0;
+        addResult('S3a', '全屏标记 data-pmv-fs="1" 出现，且 CSS 以属性选择器生效（position:fixed 覆盖视口）',
+            fsMark.marked === true && fsMark.position === 'fixed' && coversViewport && fsMark.styleExists === true && fsMark.styleDisabled === false &&
+            /video\[data-pmv-fs="1"\]/.test(fsMark.styleText || ''),
+            fsMark.marked
+                ? 'video[data-pmv-fs]="1"；computed position=' + fsMark.position + '；rect=' + fsMark.rect.w + '×' + fsMark.rect.h + ' @(' + fsMark.rect.x + ',' + fsMark.rect.y + ')；viewport=' + fsMark.viewport.w + '×' + fsMark.viewport.h +
+                  '；style#auto-fullscreen-style 存在=' + fsMark.styleExists + '，disabled=' + fsMark.styleDisabled + '；CSS 前缀="' + fsMark.styleText + '…"；video paused=' + fsMark.paused + ' readyState=' + fsMark.readyState + ' currentTime=' + fsMark.currentTime
+                : '等待 ' + fsMark.ms + 'ms 未出现 data-pmv-fs="1"（attr=' + fsMark.attr + '，styleExists=' + fsMark.styleExists + '，panelDisplay=' + fsMark.panelDisplay + '）',
+            fsMark);
+    }
+
+    // ---- S3b：每 300ms 重写 className，持续 6s，100ms 采样 ----
+    {
+        const r = await cdp.evaluate(callPage(P.flickerTest, { id: 'main-video', rewriteMs: 300, totalMs: 6000, sampleMs: 100 }));
+        addResult('S3b', '全屏抗重写：每 300ms 重写 video.className 持续 6s，每 100ms 采样是否仍为 fixed 全屏',
+            r.flickers === 0 && r.notFixed === 0 && r.allAttr1 && r.rewrites >= 18 && r.samples >= 55,
+            '采样 ' + r.samples + ' 次 / className 重写 ' + r.rewrites + ' 次：position≠fixed 的采样=' + r.notFixed + '，非全屏采样（闪烁次数）=' + r.flickers +
+            '，data-pmv-fs 缺失采样=' + r.attrMissing + '；position 取值集合=[' + r.uniquePositions.join(',') + ']；覆盖尺寸 min=' + r.minW + '×' + r.minH + ' max=' + r.maxW + '×' + r.maxH +
+            '（viewport ' + r.viewport.w + '×' + r.viewport.h + '）；结束时 className="' + r.finalClass + '"，style.disabled=' + r.styleDisabled,
+            r);
+    }
+
+    // ---- S4：属性守护 ----
+    {
+        const r = await cdp.evaluate(callPage(P.attrGuardTrials, { id: 'main-video', trials: 5 }));
+        addResult('S4', '属性守护：手动 removeAttribute("data-pmv-fs") 后 100ms 内补回为 "1"',
+            r.allRestored === true && r.maxMs < 100 && r.finalAttr === '1',
+            '5 次试验补回耗时(ms)=[' + r.trials.map((t) => t.ms).join(', ') + ']，最大 ' + r.maxMs + 'ms；全部补回=' + r.allRestored + '；最终 attr=' + r.finalAttr + '，position=' + r.finalPosition,
+            r);
+    }
+
+    // ---- S8：同一 /playlists 前缀内切换路由（/playlists/<a> → /playlists/<b>），验证 resetForRouteChange（unbindVideo + 重新绑定）不破坏全屏/心跳 ----
+    {
+        const r = await cdp.evaluate(callPage(P.samePrefixRouteChange, { to: '/playlists/bbbbbbbbbbbbbbbbbbbbbbbb', id: 'main-video', durMs: 1200 }));
+        addResult('S8', '同一 /playlists 前缀内切换路由（resetForRouteChange → unbindVideo + 重新绑定）：全屏标记/心跳/样式保持稳定',
+            r.samples > 0 && r.markedSamples === r.samples && r.fixedSamples === r.samples && r.styleOnSamples === r.samples && r.panelShownSamples === 0 && r.hbSamples === r.samples &&
+            r.pathname === '/playlists/bbbbbbbbbbbbbbbbbbbbbbbb' && r.errors.length === 0,
+            'pushState 后 ' + r.durMs + 'ms / ' + r.samples + ' 次采样：data-pmv-fs="1" 保持=' + r.markedSamples + '/' + r.samples + '；position:fixed 保持=' + r.fixedSamples + '/' + r.samples +
+            '；style.disabled=false 保持=' + r.styleOnSamples + '/' + r.samples + '；1000ms 心跳保持=' + r.hbSamples + '/' + r.samples + '；面板可见采样=' + r.panelShownSamples +
+            '；pathname=' + r.pathname + '；video paused=' + r.paused + ' currentTime=' + r.currentTime + '；活跃 interval=[' + r.intervals.join(',') + ']；页面错误=' + r.errors.length,
+            r);
+    }
+
+    // ---- S2a：离开路由 ----
+    let leaveMs = null;
+    {
+        const r = await cdp.evaluate(callPage(P.leaveRoute, { to: '/home', id: 'main-video', timeoutMs: 3000 }));
+        leaveMs = r.ms;
+        addResult('S2a', '离开路由：pushState 回 /home → 面板隐藏（display:none）+ 全屏标记移除 + style.disabled=true',
+            r.ok === true && r.ms <= 1500 && r.pathname === '/home',
+            'pushState 后 ' + r.ms + 'ms 完成清理：panel.style.display=' + r.panelInlineDisplay + '（computed=' + r.panelComputedDisplay + '）；data-pmv-fs 已移除=' + r.markGone +
+            '；style.disabled=' + r.styleDisabled + '；video position=' + r.position + '；活跃 interval=[' + r.intervals.join(',') + ']',
+            r);
+    }
+
+    // ---- S2b：离开后引擎确实停止（心跳清除、守护断开）----
+    {
+        const r = await cdp.evaluate(callPage(P.afterLeaveStability, { id: 'main-video', durMs: 1500, rewriteMs: 150 }));
+        const engineTimers = r.intervals.filter((d) => d === 500 || d === 1000);
+        addResult('S2b', '离开路由后引擎停止：1000ms 心跳已清除、class 重写不再回写标记、面板保持隐藏',
+            r.markReadded === false && r.panelShown === false && r.position === 'static' && r.nonStaticPositionSeen === null &&
+            engineTimers.length === 1 && engineTimers[0] === 500,
+            '离开后继续重写 className ' + r.rewrites + ' 次 / ' + r.elapsed + 'ms：标记被回写=' + r.markReadded + '；面板再次可见=' + r.panelShown +
+            '；position=' + r.position + '（期间非 static 观测=' + r.nonStaticPositionSeen + '）；style.disabled=' + r.styleDisabled + '；活跃 interval=[' + r.intervals.join(',') + ']，引擎类=[' + engineTimers.join(',') + ']（仅剩 500ms 路由轮询）',
+            r);
+    }
+
+    // ---- S2c：离开路由后，旧 video 的媒体事件（站点暂停/卸载播放器）是否会让面板在 /home 重新出现 ----
+    {
+        const r = await cdp.evaluate(callPage(P.pauseAfterLeave, { id: 'main-video', durMs: 600 }));
+        const clean = r.shownAt === null && r.panelInline === 'none' && r.fsAttrAtEnd === null && r.styleDisabledAtEnd === true && r.positionAtEnd === 'static' && r.pausedAfter === true;
+        addResult('S2c', '离开路由后，旧 video 的媒体事件（pause）不应使面板复显 / 重新全屏 / 恢复 style（/home 上应保持静止）',
+            clean,
+            'video paused 前=' + r.pausedBefore + ' 后=' + r.pausedAfter + '；video 收到的媒体事件=[' + r.seenEvents.join(',') + ']；' +
+            '派发后 ' + r.durMs + 'ms：面板 display=' + r.panelInline + '（computed=' + r.panelComputed + '，期间显示轨迹=' + JSON.stringify(r.displayTrace) + '）；' +
+            'data-pmv-fs=' + r.fsAttrAtEnd + '；style.disabled=' + r.styleDisabledAtEnd + '；video position=' + r.positionAtEnd + '（rect ' + r.rectAtEnd.w + '×' + r.rectAtEnd.h + '）；活跃 interval=[' + r.intervals.join(',') + ']' +
+            (clean ? '' : '；→ 离开路由后旧 video 的 pause 事件经 onVideoEvent → evaluateVideo → requestMaintenance(0) → autoMaintenance，在 ' + r.pathname + ' 上重新挂上 data-pmv-fs 并恢复 style（重新全屏 + 自动续播），面板被 refreshUI 隐藏'),
+            r);
+    }
+
+    // ---- S7：再次进入 /playlists 路由：引擎重启（1000ms 心跳恢复 + 全屏标记重新应用）----
+    {
+        const r = await cdp.evaluate(callPage(P.reenterAndWaitEngine, { to: '/playlists/aaaaaaaaaaaaaaaaaaaaaaaa', id: 'main-video', timeoutMs: 2000 }));
+        addResult('S7a', '再次进入 /playlists 路由：引擎重启（1000ms 心跳恢复 + 全屏标记重新应用）',
+            r.ok === true && r.ms <= 1500 && r.pathname === '/playlists/aaaaaaaaaaaaaaaaaaaaaaaa',
+            'pushState 后 ' + r.ms + 'ms：心跳 1000ms 已恢复=' + r.heartbeat + '；data-pmv-fs="1" 重新应用=' + r.marked + '；video position=' + r.position +
+            '；面板 display=' + r.panelDisplay + '；活跃 interval=[' + r.intervals.join(',') + ']；pathname=' + r.pathname,
+            r);
+    }
+
+    // ---- S7b：再次离开仍能正确清理 ----
+    {
+        const r = await cdp.evaluate(callPage(P.leaveRoute, { to: '/home', id: 'main-video', timeoutMs: 2000 }));
+        const engineTimers = r.intervals.filter((d) => d === 500 || d === 1000);
+        addResult('S7b', '再次离开 /playlists → /home：清理仍生效（面板隐藏、标记移除、style disabled、心跳清除）',
+            r.ok === true && r.ms <= 1500 && engineTimers.length === 1 && engineTimers[0] === 500,
+            'pushState 后 ' + r.ms + 'ms：panel.style.display=' + r.panelInlineDisplay + '；标记移除=' + r.markGone + '；style.disabled=' + r.styleDisabled +
+            '；position=' + r.position + '；活跃 interval=[' + r.intervals.join(',') + ']，引擎类=[' + engineTimers.join(',') + ']',
+            r);
+    }
+
+    // ---- S2d：离开路由后，站点卸载播放器（移除 video 节点，SPA 路由切换时常见）是否会让面板在 /home 重新出现 ----
+    {
+        const r = await cdp.evaluate(callPage(P.removeAfterLeave, { id: 'main-video', durMs: 700 }));
+        addResult('S2d', '离开路由后站点卸载播放器（移除 video 节点）不应使面板在 /home 重新出现',
+            r.shownAt === null && r.panelInline === 'none',
+            r.shownAt === null
+                ? '移除前 display=' + r.before + '（video paused=' + r.pausedBefore + '）；移除后 ' + r.durMs + 'ms 内面板保持 display=' + r.panelInline + '（computed=' + r.panelComputed + '）；video 收到的媒体事件=[' + r.seenEvents.join(',') + ']；活跃 interval=[' + r.intervals.join(',') + ']'
+                : '移除前 display=' + r.before + '（video paused=' + r.pausedBefore + '）；移除后 ' + r.shownAt + 'ms 面板在 ' + r.pathname + ' 重新出现（style.display=' + r.panelInline + '，computed=' + r.panelComputed + '），面板文本="' + r.panelText + '"；video 收到的媒体事件=[' + r.seenEvents.join(',') + ']；活跃 interval=[' + r.intervals.join(',') + ']（引擎定时器未恢复，但面板被残留的 video 事件监听器经 onVideoEvent→evaluateVideo→refreshUI 重新显示）',
+            r);
+    }
+
+    // =====================================================================
+    // 场景 B：多 video 选择
+    // =====================================================================
+    await navigate(base + '/playlists/692f936e95322c2d4d26892f?kind=multi');
+    {
+        const playing = await cdp.evaluate(callPage(P.waitPlaying, { id: 'main-video', timeoutMs: 6000 }));
+        const st0 = await cdp.evaluate(callPage(P.videoStates, { ids: ['main-video', 'preview-video'] }));
+        const fs = await cdp.evaluate(callPage(P.waitFsMark, { id: 'main-video', timeoutMs: 8000 }));
+        const marks = await cdp.evaluate(callPage(P.observeMultiMarks, { mainId: 'main-video', previewId: 'preview-video', durMs: 3200, sampleMs: 100 }));
+        const st1 = await cdp.evaluate(callPage(P.videoStates, { ids: ['main-video', 'preview-video'] }));
+        const main = st1.videos[0], prev = st1.videos[1];
+
+        const init = st0.initialRects || {};
+        const initStr = (init.main && init.preview) ? ('初始布局 主=' + init.main.w + '×' + init.main.h + ' 预览=' + init.preview.w + '×' + init.preview.h + '；') : '';
+        addResult('S5a', '多 video 选择：小尺寸 paused 预览 + 大尺寸 playing 主播放器 → 全屏标记落在正在播放的大 video 上',
+            playing.ok === true && fs.marked === true && marks.samples > 0 && marks.mainMarked === marks.samples && marks.both === 0 && main.fsAttr === '1',
+            initStr + '主 video：paused=' + (main ? main.paused : null) + ' readyState=' + (main ? main.readyState : null) + ' currentTime=' + (main ? main.currentTime : null) +
+            ' fsAttr=' + (main ? main.fsAttr : null) + ' position=' + (main ? main.position : null) + ' 全屏 rect=' + (main && main.rect ? main.rect.w + '×' + main.rect.h : 'n/a') +
+            '；data-pmv-fs="1" 出现耗时 ' + fs.ms + 'ms；跨 >2.5s refreshActiveVideo 周期观察 ' + marks.durMs + 'ms / ' + marks.samples + ' 次采样：主 video 被标记=' + marks.mainMarked +
+            '，预览被标记=' + marks.previewMarked + '，都未标记=' + marks.neither + '，同时标记=' + marks.both + '；标记序列=' + JSON.stringify(marks.seq),
+            { playing, st0, fs, marks, st1 });
+
+        addResult('S5b', '多 video 选择：小尺寸 paused 预览 video 全程未被标记',
+            prev && prev.fsAttr === null && prev.paused === true && prev.readyState === 0 && marks.previewMarked === 0 && prev.position !== 'fixed',
+            '预览 video：paused=' + (prev ? prev.paused : null) + ' readyState=' + (prev ? prev.readyState : null) + ' 尺寸=' + (prev && prev.rect ? prev.rect.w + '×' + prev.rect.h : 'n/a') +
+            ' fsAttr=' + (prev ? prev.fsAttr : null) + ' position=' + (prev ? prev.position : null) + '；被标记采样数=' + marks.previewMarked + '/' + marks.samples,
+            { preview: prev, marks });
+    }
+
+    // =====================================================================
+    // 场景 C：回归（innerHTML / style / innerText / 倒计时 keydown n / Esc）
+    // =====================================================================
+    await navigate(base + '/playlists/692f936e95322c2d4d26892f?kind=stuck');
+    {
+        const kn = await cdp.evaluate(callPage(P.waitFirstKeyN, { timeoutMs: 20000 }), 30000);
+        await sleep(2500);
+        const snap1 = await cdp.evaluate(callPage(P.regressionSnapshot, {}));
+        const esc = await cdp.evaluate(callPage(P.escExit, {}));
+        await sleep(1200);
+        const snap2 = await cdp.evaluate(callPage(P.regressionSnapshot, {}));
+
+        addResult('S6a', '回归：面板 innerHTML 只写 1 次（仅 createPanel 初始化）',
+            snap1.innerHTMLWrites.length === 1 && snap1.innerHTMLWrites[0].id === 'v-monitor-haven' && snap2.innerHTMLWrites.length === 1,
+            '全程 innerHTML 写入 ' + snap1.innerHTMLWrites.length + ' 次（Esc 后 ' + snap2.innerHTMLWrites.length + ' 次）：' +
+            JSON.stringify(snap1.innerHTMLWrites) + '；#v-monitor-haven 节点数=' + snap1.panelCount,
+            { snap1: snap1.innerHTMLWrites, snap2: snap2.innerHTMLWrites });
+
+        addResult('S6b', '回归：虚拟全屏 <style> 只创建 1 次（含 15s 倒计时期间多次维护）',
+            snap1.styleCreateCount === 1 && snap2.styleCreateCount === 1 && snap1.styleCount === 1,
+            'document.createElement("style") 次数=' + snap1.styleCreateCount + '（Esc 后 ' + snap2.styleCreateCount + '）；页面中 style#auto-fullscreen-style 节点数=' + snap1.styleCount,
+            { styleCreateCount: snap1.styleCreateCount, stack: snap1.styleCreateStack });
+
+        addResult('S6c', '回归：innerText 访问次数为 0（全部改用 textContent）',
+            snap1.innerTextOps === 0 && snap2.innerTextOps === 0,
+            'innerText getter/setter 调用次数=' + snap1.innerTextOps + '（Esc 后 ' + snap2.innerTextOps + '）',
+            { innerTextOps: snap1.innerTextOps });
+
+        addResult('S6d', '回归：倒计时 15s 结束派发 keydown n 恰好 1 次（单周期内无重复）',
+            kn.got === true && kn.count === 1 && snap1.keyNCount === 1 && kn.key === 'n' && kn.bubbles === true &&
+            kn.tSincePageLoadMs >= 14000 && kn.tSincePageLoadMs <= 18000,
+            kn.got
+                ? '首次 n：页面加载后 ' + kn.tSincePageLoadMs + 'ms（probe 加载于 ' + kn.probeLoadedAt + 'ms，差值≈' + (kn.tSincePageLoadMs - kn.probeLoadedAt).toFixed(0) + 'ms，预期≈15000ms 倒计时）；key="' + kn.key + '" keyCode=' + kn.keyCode + ' bubbles=' + kn.bubbles + ' target=' + kn.target +
+                  '；首次触发时计数=' + kn.count + '；再等 2.5s 后累计=' + snap1.keyNCount + '；Esc 后 1.2s 累计=' + snap2.keyNCount
+                : '等待 ' + kn.sinceEvalMs + 'ms 未捕获到 keydown n',
+            { kn, keyN_snap1: snap1.keyN, keyN_snap2: snap2.keyN });
+
+        addResult('S6e', '回归：Esc 退出全屏（标记移除、style.disabled=true、面板恢复可见）',
+            esc.before.fsMark === '1' && esc.after.fsMark === null && esc.after.styleDisabled === true && esc.after.panelDisplay === 'block' && esc.after.position === 'static',
+            'Esc 前：fsMark=' + esc.before.fsMark + ' style.disabled=' + esc.before.styleDisabled + ' 面板 display=' + esc.before.panelDisplay + ' position=' + esc.before.position +
+            '；Esc 后：fsMark=' + esc.after.fsMark + ' style.disabled=' + esc.after.styleDisabled + ' 面板 display=' + esc.after.panelDisplay + '（inline=' + esc.after.panelInlineDisplay + '）position=' + esc.after.position +
+            '；面板文本="' + esc.after.panelText + '"',
+            esc);
+
+        addResult('S6f', '回归：Esc 退出后 1.2s 内保持退出态（15s 重试窗口内不回全屏、无额外 keydown n、面板保持可见）',
+            snap2.fsMark === null && snap2.styleDisabled === true && snap2.panelDisplay === 'block' && snap2.keyNCount === 1 && snap2.innerHTMLWrites.length === 1 && snap2.innerTextOps === 0,
+            'Esc 后 1.2s：fsMark=' + snap2.fsMark + ' style.disabled=' + snap2.styleDisabled + ' 面板 display=' + snap2.panelDisplay +
+            ' keyN 累计=' + snap2.keyNCount + ' innerHTML 写入=' + snap2.innerHTMLWrites.length + ' style 创建=' + snap2.styleCreateCount + ' innerText=' + snap2.innerTextOps +
+            '；面板文本="' + snap2.panelText + '"；活跃 interval=[' + snap2.intervals.join(',') + ']',
+            snap2);
+    }
+
+    // ---- 收尾 ----
+    const pageExceptions = cdp.pageExceptions.slice();
+    const consoleErrors = cdp.consoleErrors.slice();
+    cdp.close();
+    try { server.close(); } catch (e) { /* ignore */ }
+    try { child.kill('SIGTERM'); } catch (e) { /* ignore */ }
+    await sleep(400);
+    try { if (child.exitCode === null) child.kill('SIGKILL'); } catch (e) { /* ignore */ }
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+
+    // =====================================================================
+    // 报告
+    // =====================================================================
+    const nP = results.filter((r) => r.status === 'PASS').length;
+    const nF = results.filter((r) => r.status === 'FAIL').length;
+    const lines = [];
+    const out = (s) => { lines.push(s); };
+    out('================================================================');
+    out(' PMV Haven Auto Assistant — 无头 Chrome 行为验证报告' + (LABEL ? '  [' + LABEL + ']' : ''));
+    out('================================================================');
+    out('生成时间   : ' + new Date().toISOString());
+    out('插件目录   : ' + TARGET + '  (manifest version ' + manifest.version + ')');
+    out('content.js : sha256:' + contentSha);
+    out('浏览器     : ' + chromeVersion + '  (--headless=new, --window-size=1280x800, --autoplay-policy=no-user-gesture-required, --mute-audio, --no-sandbox[宿主沙箱限制], --remote-allow-origins=*)');
+    out('运行命令   : node verify/harness/run.js --target ' + TARGET + (LABEL ? ' --label ' + LABEL : '') + ' --report ' + REPORT_FILE);
+    out('Node       : ' + process.version);
+    out('桩服务     : ' + base + '  （任意 pathname 返回同一桩页；/content.js 透传插件源码）');
+    out('注入方式   : 桩页 <script src="/probe.js">（mock chrome.storage.local / chrome.storage.onChanged / chrome.runtime + 打点）→ <script src="/content.js">');
+    out('视频源     : canvas.captureStream(15) → video.srcObject → play()（真实 paused=false / readyState=4 / currentTime 递增）');
+    out('判定口径   : 「仍为 fixed 全屏」= getComputedStyle(video).position==="fixed" 且 rect 覆盖整个视口（width/height ≥ innerWidth/innerHeight-1，left/top=0）');
+    out('');
+    out('----------------------------------------------------------------');
+    for (const r of results) {
+        out('[' + r.status + '] ' + r.id.padEnd(4) + r.title);
+        if (r.detail) {
+            const chunks = String(r.detail).match(/[\s\S]{1,150}/g) || [''];
+            chunks.forEach((c, i) => out('         ' + (i === 0 ? '→ ' : '  ') + c));
+        }
+    }
+    out('----------------------------------------------------------------');
+    out('汇总: PASS ' + nP + ' / FAIL ' + nF + '  (共 ' + results.length + ' 项)');
+    const EXTRA_IDS = ['S2c', 'S2d'];
+    const core = results.filter((r) => EXTRA_IDS.indexOf(r.id) < 0);
+    const extra = results.filter((r) => EXTRA_IDS.indexOf(r.id) >= 0);
+    const coreFail = core.filter((r) => r.status === 'FAIL');
+    const extraFail = extra.filter((r) => r.status === 'FAIL');
+    out('  · 核心断言（任务要求 1)~6) 及路由/清理/重入回归）: PASS ' + (core.length - coreFail.length) + ' / FAIL ' + coreFail.length + (coreFail.length ? ' — ' + coreFail.map((r) => r.id).join(', ') : ''));
+    out('  · 附加鲁棒性（离开路由后旧 video 媒体事件，S2c/S2d）: PASS ' + (extra.length - extraFail.length) + ' / FAIL ' + extraFail.length + (extraFail.length ? ' — ' + extraFail.map((r) => r.id).join(', ') : ''));
+    if (nF > 0) {
+        out('结论: ' + (coreFail.length ? 'FAIL — 核心不达标项: ' + coreFail.map((r) => r.id).join(', ') : '核心项全部 PASS') +
+            (extraFail.length ? '；附加鲁棒性项 FAIL（残留缺陷）: ' + extraFail.map((r) => r.id).join(', ') : ''));
+    } else {
+        out('结论: PASS（全部 ' + nP + ' 项行为断言通过）');
+    }
+    out('================================================================');
+    if (extraFail.length) {
+        out('');
+        out('残留缺陷说明（S2c / S2d，同一根因）');
+        out('  现象: 离开 /playlists（stopEngine 已执行：心跳清除、面板 display:none、标记移除、style.disabled=true）之后，');
+        out('        之前绑定过的 video 只要再触发媒体事件（站点暂停播放器 → pause；SPA 卸载播放器 → 移除节点时浏览器补发 pause），');
+        out('        插件会重新走 onVideoEvent → evaluateVideo + requestMaintenance(0) → autoMaintenance：');
+        out('          S2c：在 /home 上重新挂 data-pmv-fs="1"、style.disabled=false、video position:fixed（重新全屏 + 自动续播），面板被隐藏；');
+        out('          S2d：video 已被移除时 evaluateVideo 走「无 video」分支 → refreshUI 把面板重新显示为「寻找中(59s)⚠️故障: 缓冲卡顿」。');
+        out('        期间 1000ms 心跳 / 2.5s 维护不会恢复（S2a/S2b 的定时器清理本身有效），但残留事件监听仍能改写页面状态。');
+        out('  代码定位（content.js）:');
+        out('    · onVideoEvent（content.js:539）未检查 routeActive，引擎停止后仍执行 evaluateVideo / requestMaintenance；');
+        out('    · requestMaintenance（content.js:663）/ autoMaintenance（content.js:672）同样无 routeActive 守卫；');
+        out('    · stopEngine（content.js:778）只清定时器/观察器，未解绑 bindVideo（content.js:532）挂在 video 上的 VIDEO_EVENTS 监听。');
+        out('  复现: 本脚本 S2a→S2b→S2c（对旧 video 调 pause()）与 S2d（移除旧 video 节点）即可稳定复现。');
+        out('  建议修复: onVideoEvent 首行加 `if (!routeActive) return;`，autoMaintenance/requestMaintenance 加同样守卫，或在 stopEngine 时解绑监听。');
+    }
+    out('================================================================');
+    out('');
+    out('附：页面异常 / console.error 捕获');
+    out('  page exceptions (' + pageExceptions.length + '): ' + (pageExceptions.length ? fmtJson(pageExceptions) : '无'));
+    out('  console.error  (' + consoleErrors.length + '): ' + (consoleErrors.length ? fmtJson(consoleErrors) : '无'));
+    out('');
+    out('附：原始采样数据（JSON）');
+    for (const r of results) {
+        if (r.raw === null) continue;
+        out('---- ' + r.id + ' ----');
+        let rawStr = fmtJson(r.raw);
+        if (rawStr.length > 6000) rawStr = rawStr.slice(0, 6000) + '\n…（截断）';
+        out(rawStr);
+    }
+    out('');
+
+    fs.mkdirSync(path.dirname(REPORT_FILE), { recursive: true });
+    fs.writeFileSync(REPORT_FILE, lines.join('\n') + '\n', 'utf8');
+    console.log('');
+    console.log('汇总: PASS ' + nP + ' / FAIL ' + nF + '  (共 ' + results.length + ' 项)');
+    console.log('报告已写入: ' + REPORT_FILE);
+    process.exitCode = nF > 0 ? 1 : 0;
+}
+
+let __child = null;
+let __profileDir = null;
+let __server = null;
+
+function cleanupEnv() {
+    try { if (__server) __server.close(); } catch (e) { /* ignore */ }
+    try { if (__child && __child.exitCode === null) __child.kill('SIGKILL'); } catch (e) { /* ignore */ }
+    try { if (__profileDir) fs.rmSync(__profileDir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+}
+
+main().catch((err) => {
+    console.error('行为验证执行失败: ' + (err && err.stack ? err.stack : err));
+    cleanupEnv();
+    process.exitCode = 2;
+});
