@@ -45,9 +45,17 @@
         runtime: {
             lastError: undefined,
             id: 'pmv-harness',
-            getManifest: function () { return { version: '1.2.0' }; }
+            getManifest: function () { return { version: '1.3.0' }; },
+            // v1.3.0：模拟「面板 → 后台 SW」的自动更新消息；__fakeUpdateReply 可控制回复
+            sendMessage: function (msg, cb) {
+                window.__sentMessages.push(msg);
+                var reply = window.__fakeUpdateReply;
+                setTimeout(function () { if (typeof cb === 'function') cb(reply); }, 0);
+            }
         }
     };
+    window.__sentMessages = [];
+    window.__fakeUpdateReply = { ok: true, version: '1.3.1', latest: '1.3.1', updated: true };
 
     // v1.2.0：模拟 chrome.storage.session（随浏览器会话存在；默认「新会话」= 空）
     // 也 mock 掉外部网络请求，避免 content.js 的 GitHub 版本检测在验证环境里访问外网。

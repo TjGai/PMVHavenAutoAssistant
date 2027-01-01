@@ -1,0 +1,359 @@
+#!/usr/bin/env node
+/* =========================================================================
+ * PMV Haven Auto Assistant — 本地自动更新守护进程（未打包扩展专用）
+ *
+ * 背景：Chrome 不允许未上架的扩展自动更新；「加载已解压的扩展程序」只从内存
+ * 副本运行，改磁盘文件不会生效，必须由扩展自己调 chrome.runtime.reload()。
+ * 因此本守护进程负责「换文件」，扩展的 background.js 负责「重载」。
+ *
+ * 用法:
+ *   node scripts/updater.mjs                         # 常驻：定时检查 + 本地状态接口
+ *   node scripts/updater.mjs --once                  # 只检查/应用一次后退出
+ *   node scripts/updater.mjs --ext-dir <目录>         # 指定被 Chrome 加载的插件目录
+ *   node scripts/updater.mjs --install-agent [--ext-dir <目录>]
+ *   node scripts/updater.mjs --uninstall-agent
+ *   node scripts/updater.mjs --status                # 查询正在运行的守护进程
+ *
+ * 接口（仅监听 127.0.0.1）:
+ *   GET /status  -> { ok, version, pendingReload, latest, lastCheck, extDir }
+ *   GET /check   -> 立即检查/应用一次
+ *   GET /health  -> { ok: true }
+ *
+ * 状态与日志: ~/.pmvhaven-updater/  （state.json / updater.log）
+ * LaunchAgent: ~/Library/LaunchAgents/com.pmvhaven.updater.plist
+ * ========================================================================= */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const REPO = 'TjGai/PMVHavenAutoAssistant';
+const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
+const STATE_DIR = path.join(os.homedir(), '.pmvhaven-updater');
+const STATE_FILE = path.join(STATE_DIR, 'state.json');
+const LOG_FILE = path.join(STATE_DIR, 'updater.log');
+const AGENT_LABEL = 'com.pmvhaven.updater';
+const AGENT_PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', AGENT_LABEL + '.plist');
+const DEFAULT_PORT = 47613;
+const DEFAULT_EXT_DIR = path.join(ROOT, 'PMVHavenAutoAssistant');
+
+// ---------- CLI ----------
+const argv = process.argv.slice(2);
+function arg(name, def) {
+    const i = argv.indexOf('--' + name);
+    return (i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--')) ? argv[i + 1] : def;
+}
+const has = (n) => argv.includes('--' + n);
+const PORT = Number(arg('port', process.env.PMV_UPDATER_PORT || DEFAULT_PORT));
+
+function log(msg) {
+    const line = `[${new Date().toISOString()}] ${msg}`;
+    try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.appendFileSync(LOG_FILE, line + '\n'); } catch (e) { /* ignore */ }
+    if (has('verbose') || has('once')) console.log(line);
+}
+
+function readState() {
+    try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch (e) { return {}; }
+}
+function writeState(s) {
+    try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2)); } catch (e) { /* ignore */ }
+}
+
+// 版本比较：remote 是否比 local 新
+function isNewer(remote, local) {
+    const a = String(remote || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+    const b = String(local || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+    const n = Math.max(a.length, b.length);
+    for (let i = 0; i < n; i++) {
+        const x = a[i] || 0, y = b[i] || 0;
+        if (x > y) return true;
+        if (x < y) return false;
+    }
+    return false;
+}
+
+function diskVersion(extDir) {
+    try {
+        const m = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+        return m && m.version ? String(m.version) : '';
+    } catch (e) { return ''; }
+}
+
+// 找出被 Chrome 加载的未打包扩展目录：优先显式参数；否则自动识别
+function resolveExtDir() {
+    const explicit = arg('ext-dir', '');
+    if (explicit) return path.resolve(explicit);
+    const st = readState();
+    if (st.extDir && fs.existsSync(path.join(st.extDir, 'manifest.json'))) return st.extDir;
+    // 从 Chrome 的 Secure Preferences 里找「未打包且目录存在、manifest 名称含 PMV」的条目
+    try {
+        const profRoot = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome');
+        const profiles = fs.readdirSync(profRoot).filter(n => n === 'Default' || /^Profile \d+$/.test(n));
+        const hits = [];
+        for (const p of profiles) {
+            const fp = path.join(profRoot, p, 'Secure Preferences');
+            if (!fs.existsSync(fp)) continue;
+            const d = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            const settings = (d.extensions && d.extensions.settings) || {};
+            for (const v of Object.values(settings)) {
+                if (!v || v.location !== 4 || !v.path) continue; // 4 = unpacked
+                const mf = path.join(v.path, 'manifest.json');
+                if (!fs.existsSync(mf)) continue;
+                try {
+                    const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+                    if (String(m.name || '').includes('PMV Haven')) hits.push({ dir: v.path, ver: String(m.version || '0') });
+                } catch (e) { /* ignore */ }
+            }
+        }
+        if (hits.length) {
+            hits.sort((x, y) => (isNewer(x.ver, y.ver) ? -1 : 1));
+            return hits[0].dir;
+        }
+    } catch (e) { /* ignore */ }
+    return DEFAULT_EXT_DIR;
+}
+
+// ---------- 同步逻辑 ----------
+function listFiles(dir, base = dir, out = []) {
+    for (const name of fs.readdirSync(dir)) {
+        if (name === '.DS_Store' || name === '.tmp') continue;
+        const full = path.join(dir, name);
+        const st = fs.statSync(full);
+        if (st.isDirectory()) listFiles(full, base, out);
+        else out.push(path.relative(base, full).split(path.sep).join('/'));
+    }
+    return out;
+}
+
+async function download(url, dest) {
+    const r = await fetch(url, { headers: { 'User-Agent': 'PMVHaven-Updater' } });
+    if (!r.ok) throw new Error('下载失败 HTTP ' + r.status + ' ' + url);
+    const buf = Buffer.from(await r.arrayBuffer());
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, buf);
+    return buf.length;
+}
+
+function applyRelease(extDir, stagingDir, version) {
+    // stagingDir 里是解压后的插件内容根（manifest.json 直接位于此目录）
+    const newFiles = listFiles(stagingDir);
+    const state = readState();
+    const oldFiles = Array.isArray(state.files) ? state.files : [];
+    // 逐个文件原子替换：先写同目录 .tmp 再 rename，避免 Chrome/SA 读到半截文件
+    for (const rel of newFiles) {
+        const src = path.join(stagingDir, rel);
+        const dst = path.join(extDir, rel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        const tmp = dst + '.pmv-tmp';
+        fs.copyFileSync(src, tmp);
+        fs.renameSync(tmp, dst);
+    }
+    // 删除上一个版本有、这一版没有的旧文件（如被移除的脚本）
+    for (const rel of oldFiles) {
+        if (newFiles.includes(rel)) continue;
+        const full = path.join(extDir, rel);
+        try { if (fs.existsSync(full)) fs.unlinkSync(full); } catch (e) { /* ignore */ }
+    }
+    const next = Object.assign({}, state, {
+        extDir: extDir,
+        version: version,
+        files: newFiles,
+        pendingReload: true,
+        updatedAt: new Date().toISOString()
+    });
+    writeState(next);
+    log(`已应用新版本 ${version} 到 ${extDir}（${newFiles.length} 个文件），等待扩展重载`);
+    return next;
+}
+
+let checking = false;
+async function checkOnce(extDir) {
+    if (checking) return readState();
+    checking = true;
+    const state0 = readState();
+    try {
+        const local = diskVersion(extDir);
+        const r = await fetch(API_LATEST, { headers: { 'User-Agent': 'PMVHaven-Updater', 'Accept': 'application/vnd.github+json' }, cache: 'no-store' });
+        if (!r.ok) throw new Error('GitHub API HTTP ' + r.status);
+        const rel = await r.json();
+        const tag = String(rel.tag_name || '').replace(/^v/i, '');
+        if (!tag) throw new Error('Release 无 tag_name');
+        writeState(Object.assign({}, readState(), { extDir: extDir, latest: tag, lastCheck: new Date().toISOString() }));
+        if (!isNewer(tag, local)) {
+            // 已是最新：若磁盘版本与之前 pending 记录一致，则清掉 pending
+            const st = readState();
+            if (st.pendingReload && st.version === local) { st.pendingReload = false; writeState(st); }
+            log(`已是最新：磁盘 ${local}，远端 ${tag}`);
+            return readState();
+        }
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const zipAsset = assets.find(a => /\.zip$/i.test(a.name || ''));
+        if (!zipAsset) throw new Error('Release 未找到 .zip 资产');
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pmv-updater-'));
+        try {
+            const zipPath = path.join(tmpRoot, 'pkg.zip');
+            const sz = await download(zipAsset.browser_download_url, zipPath);
+            log(`下载 ${zipAsset.name} (${sz} B)`);
+            if (zipAsset.digest && /^sha256:/i.test(zipAsset.digest)) {
+                const want = zipAsset.digest.split(':')[1].toLowerCase();
+                const got = crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
+                if (want !== got) throw new Error('zip sha256 校验失败: 期望 ' + want + ' 实际 ' + got);
+            }
+            const rawDir = path.join(tmpRoot, 'raw');
+            fs.mkdirSync(rawDir, { recursive: true });
+            execFileSync('/usr/bin/unzip', ['-q', '-o', zipPath, '-d', rawDir]);
+            // zip 内可能有一层顶级目录：找到含 manifest.json 的目录
+            let contentDir = rawDir;
+            const top = fs.readdirSync(rawDir).filter(n => !n.startsWith('__MACOSX'));
+            if (top.length === 1 && fs.statSync(path.join(rawDir, top[0])).isDirectory() && fs.existsSync(path.join(rawDir, top[0], 'manifest.json'))) {
+                contentDir = path.join(rawDir, top[0]);
+            }
+            if (!fs.existsSync(path.join(contentDir, 'manifest.json'))) throw new Error('zip 内未找到 manifest.json');
+            const newVer = diskVersion(contentDir);
+            if (newVer !== tag) throw new Error(`包内版本 ${newVer} 与 Release tag ${tag} 不一致`);
+            applyRelease(extDir, contentDir, tag);
+            return readState();
+        } finally {
+            try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+        }
+    } catch (e) {
+        log('检查失败: ' + (e && e.message ? e.message : String(e)));
+        return readState();
+    } finally {
+        checking = false;
+    }
+}
+
+// ---------- 常驻 HTTP 接口 ----------
+function startServer(extDir) {
+    const server = http.createServer(async (req, res) => {
+        const u = new URL(req.url, 'http://127.0.0.1');
+        const send = (code, obj) => {
+            const body = JSON.stringify(obj);
+            res.writeHead(code, {
+                'content-type': 'application/json; charset=utf-8',
+                'cache-control': 'no-store',
+                'access-control-allow-origin': '*'
+            });
+            res.end(body);
+        };
+        try {
+            if (u.pathname === '/health') { send(200, { ok: true }); return; }
+            if (u.pathname === '/status') {
+                const st = readState();
+                const ver = diskVersion(extDir) || st.version || '';
+                send(200, {
+                    ok: true,
+                    version: ver,
+                    pendingReload: !!st.pendingReload && !!ver && st.version === ver,
+                    latest: st.latest || '',
+                    lastCheck: st.lastCheck || '',
+                    extDir: extDir
+                });
+                return;
+            }
+            if (u.pathname === '/check') {
+                const st = await checkOnce(extDir);
+                const ver = diskVersion(extDir) || st.version || '';
+                send(200, {
+                    ok: true,
+                    version: ver,
+                    latest: st.latest || '',
+                    updated: !!st.pendingReload && st.version === ver,
+                    pendingReload: !!st.pendingReload && st.version === ver
+                });
+                return;
+            }
+            send(404, { ok: false, error: 'not found' });
+        } catch (e) {
+            send(500, { ok: false, error: String(e && e.message || e) });
+        }
+    });
+    server.on('error', (e) => { log('HTTP 服务启动失败: ' + e.message); process.exit(1); });
+    server.listen(PORT, '127.0.0.1', () => log(`守护进程已启动 pid=${process.pid} port=${PORT} extDir=${extDir}`));
+    return server;
+}
+
+// ---------- LaunchAgent 管理 ----------
+function xmlEscape(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function installAgent(extDir) {
+    const nodeBin = fs.existsSync('/opt/homebrew/bin/node') ? '/opt/homebrew/bin/node'
+        : fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node'
+            : process.execPath;
+    const script = path.join(ROOT, 'scripts', 'updater.mjs');
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(nodeBin)}</string>
+    <string>${xmlEscape(script)}</string>
+    <string>--ext-dir</string>
+    <string>${xmlEscape(extDir)}</string>
+    <string>--port</string>
+    <string>${PORT}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>${xmlEscape(path.join(STATE_DIR, 'agent.out.log'))}</string>
+  <key>StandardErrorPath</key><string>${xmlEscape(path.join(STATE_DIR, 'agent.err.log'))}</string>
+</dict>
+</plist>
+`;
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.mkdirSync(path.dirname(AGENT_PLIST), { recursive: true });
+    writeState(Object.assign({}, readState(), { extDir: extDir }));
+    fs.writeFileSync(AGENT_PLIST, plist);
+    const uid = process.getuid();
+    try { execFileSync('launchctl', ['bootout', `gui/${uid}/${AGENT_LABEL}`], { stdio: 'ignore' }); } catch (e) { /* 未加载过 */ }
+    execFileSync('launchctl', ['bootstrap', `gui/${uid}`, AGENT_PLIST], { stdio: 'inherit' });
+    console.log('已安装并启动 LaunchAgent: ' + AGENT_PLIST);
+    console.log('  node    : ' + nodeBin);
+    console.log('  ext-dir : ' + extDir);
+    console.log('  port    : ' + PORT);
+}
+
+function uninstallAgent() {
+    const uid = process.getuid();
+    try { execFileSync('launchctl', ['bootout', `gui/${uid}/${AGENT_LABEL}`], { stdio: 'ignore' }); } catch (e) { /* ignore */ }
+    try { fs.unlinkSync(AGENT_PLIST); console.log('已卸载 LaunchAgent'); } catch (e) { console.log('LaunchAgent 不存在'); }
+}
+
+// ---------- 入口 ----------
+async function main() {
+    if (has('uninstall-agent')) { uninstallAgent(); return; }
+    const extDir = resolveExtDir();
+    if (has('install-agent')) { installAgent(extDir); return; }
+    if (has('status')) {
+        try {
+            const r = await fetch(`http://127.0.0.1:${PORT}/status`, { cache: 'no-store' });
+            console.log(JSON.stringify(await r.json(), null, 2));
+            process.exit(0);
+        } catch (e) {
+            console.log(JSON.stringify({ ok: false, error: '守护进程未运行（或端口不对）: ' + e.message, port: PORT }, null, 2));
+            process.exit(2);
+        }
+        return;
+    }
+    if (has('once')) {
+        const st = await checkOnce(extDir);
+        console.log(JSON.stringify(st, null, 2));
+        return;
+    }
+    // 常驻模式
+    const intervalMin = Math.max(1, Number(arg('interval', process.env.PMV_UPDATER_INTERVAL_MIN || 15)));
+    startServer(extDir);
+    checkOnce(extDir); // 启动即查一次
+    setInterval(() => { checkOnce(extDir); }, intervalMin * 60000);
+}
+
+main().catch((e) => { log('致命错误: ' + (e && e.stack || e)); process.exit(1); });

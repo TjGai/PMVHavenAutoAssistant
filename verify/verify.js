@@ -685,7 +685,7 @@ function inRanges(ranges, idx) {
 // 检查 A：语法
 // ===========================================================================
 function checkSyntax() {
-    for (const file of ['content.js', 'popup.js']) {
+    for (const file of ['content.js', 'popup.js', 'background.js']) {
         const full = path.join(TARGET, file);
         if (!fs.existsSync(full)) { add('A.' + file, '语法检查 ' + file, FAIL, '文件不存在: ' + full); continue; }
         const r = spawnSync(process.execPath, ['--check', full], { encoding: 'utf8' });
@@ -827,12 +827,23 @@ function checkManifest() {
         }
     }
 
-    // B4 permissions 仅 storage
+    // B4 permissions 仅 storage（v1.3 起允许额外 alarms 用于自动更新轮询）
     const perms = Array.isArray(mf.permissions) ? mf.permissions : [];
-    const extraPerms = perms.filter(p => p !== 'storage');
-    if (perms.length === 1 && perms[0] === 'storage') add('B4', 'permissions 仅 storage', PASS, 'permissions = ["storage"]');
-    else if (!perms.includes('storage')) add('B4', 'permissions 仅 storage', FAIL, 'permissions = ' + JSON.stringify(perms) + '（缺少 storage）');
-    else add('B4', 'permissions 仅 storage', FAIL, 'permissions = ' + JSON.stringify(perms) + '（多余权限: ' + extraPerms.join(', ') + '）');
+    const ALLOWED_PERMS = ['storage', 'alarms'];
+    const extraPerms = perms.filter(p => ALLOWED_PERMS.indexOf(p) < 0);
+    if (perms.includes('storage') && !extraPerms.length && perms.length === new Set(perms).size) {
+        add('B4', 'permissions 仅 storage/alarms', PASS, 'permissions = ' + JSON.stringify(perms));
+    } else if (!perms.includes('storage')) {
+        add('B4', 'permissions 仅 storage/alarms', FAIL, 'permissions = ' + JSON.stringify(perms) + '（缺少 storage）');
+    } else {
+        add('B4', 'permissions 仅 storage/alarms', FAIL, 'permissions = ' + JSON.stringify(perms) + '（多余/重复权限: ' + (extraPerms.join(', ') || '重复项') + '）');
+    }
+
+    // B9 background.service_worker 存在且文件存在（v1.3 自动更新）
+    const sw = mf.background && mf.background.service_worker;
+    if (!sw) add('B9', 'background.service_worker 存在且文件存在', FAIL, '未声明 background.service_worker');
+    else if (fs.existsSync(path.join(TARGET, sw))) add('B9', 'background.service_worker 存在且文件存在', PASS, 'background.service_worker = ' + sw + '（文件存在）');
+    else add('B9', 'background.service_worker 存在且文件存在', FAIL, 'background.service_worker = ' + sw + ' 但文件不存在');
 
     // B5 action.default_popup 存在且文件存在
     const popup = mf.action && mf.action.default_popup;
@@ -1383,7 +1394,9 @@ function checkFeatureTokens(nocomment) {
         ['auto-fullscreen-style', '虚拟全屏样式节点'],
         ['storage.session', 'v1.2 新会话默认全关复位（storage.session 旗标）'],
         ['api.github.com', 'v1.2 版本检测接口（GitHub Release latest）'],
-        ['btn-update', 'v1.2 面板内 Update 按钮']
+        ['btn-update', 'v1.2 面板内 Update 按钮'],
+        ['pmv_update_apply', 'v1.3 面板→后台自动更新消息'],
+        ['自动更新', 'v1.3 面板内「⚡ 自动更新」按钮']
     ];
     const missing = tokens.filter(([t]) => !nocomment.includes(t)).map(([, d]) => d);
     if (!missing.length) add('F1', '关键功能标记保留（启发式）', PASS, tokens.map(([, d]) => d).join('、'));
@@ -1404,7 +1417,7 @@ function main() {
     out('目标目录 : ' + TARGET);
     out('Node     : ' + process.version);
     out('文件指纹 :');
-    for (const f of ['manifest.json', 'content.js', 'popup.js', 'popup.html', 'popup.css']) {
+    for (const f of ['manifest.json', 'content.js', 'background.js', 'popup.js', 'popup.html', 'popup.css']) {
         const full = path.join(TARGET, f);
         try {
             const st = fs.statSync(full);

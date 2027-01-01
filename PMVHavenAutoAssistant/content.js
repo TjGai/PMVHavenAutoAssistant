@@ -1,11 +1,18 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.2.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.3.0  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
  *   @match                           -> manifest.content_scripts.matches
  * 核心逻辑（全屏自动隐藏/恢复、虚拟全屏、跳过卡顿、禁止静音、禁止暂停、
  * 随机播放、循环播放、总开关与各子功能开关）保持不变。
+ *
+ * v1.3.0：
+ *   - 完全自动更新：面板「⚡ 自动更新」按钮 → chrome.runtime.sendMessage
+ *     ({type:'pmv_update_apply'}) → background.js 请求本地更新守护进程
+ *     （scripts/updater.mjs，127.0.0.1:47613）下载新版本、原子替换插件目录文件，
+ *     再由 background.js 调用 chrome.runtime.reload() 载入新版，全程零操作。
+ *   - 守护进程不可用时自动降级为 v1.2 的手动下载 .crx 提示。
  *
  * v1.2.0：
  *   - 默认全关：每次开启一个新浏览器会话（chrome.storage.session 标记）时，
@@ -82,7 +89,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.2.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.3.0';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -468,7 +475,7 @@
         bottom.appendChild(bulkRow);
         bottom.appendChild(master);
 
-        // 更新提示行（默认隐藏）：新版本时显示「Update」按钮 + 已是最新提示
+        // 更新提示行（默认隐藏）：新版本时显示「自动更新」按钮 + 已是最新提示
         const updateRow = document.createElement('div');
         updateRow.setAttribute('data-role', 'update');
         updateRow.setAttribute('style', 'display:none; margin-top:5px; padding-top:5px; border-top:1px solid #333; font-size:10px; color:#9ca3af;');
@@ -477,7 +484,7 @@
         const updateBtn = document.createElement('button');
         updateBtn.id = 'btn-update';
         updateBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:5px 0; cursor:pointer; border-radius:4px; border:none; font-weight:bold; background:#3b82f6; color:#fff; font-size:10px;');
-        updateBtn.textContent = '⬆️ Update';
+        updateBtn.textContent = '⚡ 自动更新';
         updateRow.appendChild(updateMsg);
         updateRow.appendChild(updateBtn);
 
@@ -545,7 +552,7 @@
 
         const notifyMsg = currentNotification ? currentNotification.message : '';
         const notifyColor = currentNotification ? currentNotification.color : '';
-        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0')) : '';
+        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0')) : '';
 
         const snapshot = [
             mode,
@@ -619,7 +626,7 @@
                 if (ui.updateMsg.textContent !== msg1) ui.updateMsg.textContent = msg1;
                 ui.updateMsg.style.color = '#fbbf24';
                 ui.updateBtn.style.display = '';
-                const btnText = updateInfo.downloading ? '⏳ 下载中...' : '⬆️ Update';
+                const btnText = updateInfo.downloading ? '⏳ 更新中...' : '⚡ 自动更新';
                 if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
                 ui.updateBtn.style.opacity = updateInfo.downloading ? '0.6' : '1';
             } else if (updateInfo && updateInfo.checked) {
@@ -648,10 +655,11 @@
         refreshUI();
     }
 
-    // ==================== v1.2.0 自动更新检测（仅页面小面板内提示） ====================
+    // ==================== v1.2.0/v1.3.0 自动更新（仅页面小面板内提示） ====================
     // 每次使用（引擎启动时）检测一次；面板可见期间每 6 小时再查一次。
-    // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⬆️ Update」按钮，
-    // 点击后下载对应 Release 的 .crx（浏览器不允许扩展自安装，下载后按提示拖入扩展页）。
+    // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⚡ 自动更新」按钮：
+    // v1.3.0 起该按钮触发「完全自动更新」链路（后台 SW ↔ 本地守护进程，自动替换文件
+    // 并自动重载扩展）；守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
     let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
@@ -715,12 +723,11 @@
         setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate)); }, 8000);
     }
 
-    function triggerUpdate() {
-        if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
-        updateInfo.downloading = true;
-        refreshUI();
+    // 降级路径（v1.2 行为）：后台无响应 / 守护进程未运行时，下载 .crx 由用户手动安装
+    function downloadUpdateFallback() {
+        const url = updateInfo && updateInfo.url;
+        if (!url) { if (updateInfo) updateInfo.downloading = false; refreshUI(); return; }
         showPanelNotification('正在下载 v' + updateInfo.latest + '，完成后请拖入扩展页安装', 'info');
-        const url = updateInfo.url;
         try {
             const a = document.createElement('a');
             a.href = url;
@@ -732,8 +739,37 @@
         } catch (err) { /* ignore */ }
         setTimeout(function () {
             if (updateInfo) { updateInfo.downloading = false; refreshUI(); }
-            showPanelNotification('已开始下载更新包：解压/拖入 chrome://extensions 即可升级', 'success');
+            showPanelNotification('本地自动更新服务未运行：已下载更新包，解压/拖入 chrome://extensions 即可升级', 'warning');
         }, 1500);
+    }
+
+    // v1.3.0：完全自动更新。先请后台 SW 通知本地守护进程下载并替换插件目录文件，
+    // 后台随后 chrome.runtime.reload() → 用户无需任何手动操作。
+    function triggerUpdate() {
+        if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
+        updateInfo.downloading = true;
+        refreshUI();
+        showPanelNotification('正在自动更新到 v' + updateInfo.latest + '…', 'info');
+        try {
+            if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+                chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
+                    void chrome.runtime.lastError;
+                    if (r && r.ok) {
+                        if (updateInfo) updateInfo.downloading = false;
+                        if (r.updated || r.pendingReload) {
+                            showPanelNotification('✅ 更新已应用 v' + (r.version || updateInfo.latest) + '，即将自动重载', 'success');
+                        } else {
+                            refreshUI();
+                            showPanelNotification('未取到可应用的新版本（latest: ' + (r.latest || '-') + '）', 'warning');
+                        }
+                        return;
+                    }
+                    downloadUpdateFallback();
+                });
+                return;
+            }
+        } catch (err) { /* 走降级路径 */ }
+        downloadUpdateFallback();
     }
 
     // ==================== 监控引擎 ====================

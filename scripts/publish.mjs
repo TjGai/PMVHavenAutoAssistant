@@ -75,7 +75,11 @@ if (!has('skip-verify')) {
 
 // ---------- 2) 构建 zip + crx ----------
 console.log('· 构建 zip + crx ...');
+// release.mjs --clean 会清空 dist/，先把历史 LEDGER 内容留在内存里，构建后写回再追加
+const ledgerPath = path.join(DIST, 'LEDGER.md');
+const prevLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : '';
 run('node', ['scripts/release.mjs', '--clean']);
+if (prevLedger) fs.writeFileSync(ledgerPath, prevLedger);
 const zipPath = path.join(DIST, base + '.zip');
 const crxPath = path.join(DIST, base + '.crx');
 if (!fs.existsSync(zipPath) || !fs.existsSync(crxPath)) {

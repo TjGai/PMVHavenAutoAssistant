@@ -544,6 +544,25 @@ const P = {
         });
     },
 
+    // v1.3.0：点击面板「⚡ 自动更新」按钮 → 应向后台发送 pmv_update_apply 并显示成功提示
+    clickUpdate: function clickUpdate(opts) {
+        return new Promise(function (resolve) {
+            var btn = document.getElementById('btn-update');
+            if (!btn) { resolve({ btn: false }); return; }
+            btn.click();
+            setTimeout(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var notify = p ? p.querySelector('[data-role="notify"]') : null;
+                resolve({
+                    btn: true,
+                    sent: (window.__sentMessages || []).slice(),
+                    notifyDisplay: notify ? getComputedStyle(notify).display : null,
+                    notifyText: notify ? notify.textContent : ''
+                });
+            }, opts.settleMs || 600);
+        });
+    },
+
     escExit: function escExit() {
         var v = document.getElementById('stuck-video');
         var p = document.getElementById('v-monitor-haven');
@@ -1106,12 +1125,20 @@ async function main() {
             '；session 旗标已写入=' + st.sessionFlag + '；总开关按钮="' + st.masterBtn + '" background=' + st.masterBg + '；面板 display=' + st.panelDisplay,
             { r: r, st: st });
 
-        // V2：把「远端最新版本」设为 1.3.0，离开再进入 /playlists 触发 startEngine → checkForUpdate
-        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.3.0', settleMs: 1200 }), 20000);
-        addResult('V2', 'v1.2.0 自动 Update：检测到远端新版本 v1.3.0 → 小面板内显示新版本提示与「Update」按钮',
-            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.3\.0/.test(String(up.msg || '')) && /Update/.test(String(up.btnText || '')),
-            '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；Update 按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
+        // V2：把「远端最新版本」设为 1.4.0，离开再进入 /playlists 触发 startEngine → checkForUpdate
+        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.4.0', settleMs: 1200 }), 20000);
+        addResult('V2', '自动更新检测：检测到远端新版本 v1.4.0 → 小面板内显示新版本提示与「⚡ 自动更新」按钮',
+            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.4\.0/.test(String(up.msg || '')) && /自动更新/.test(String(up.btnText || '')),
+            '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；自动更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
+
+        // V3（v1.3.0）：点击「⚡ 自动更新」→ 向后台 SW 发送 pmv_update_apply，回复 ok/updated 时显示成功提示
+        const cu = await cdp.evaluate(callPage(P.clickUpdate, { settleMs: 600 }), 10000);
+        const sentApply = (cu.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
+        addResult('V3', 'v1.3.0 全自动更新：点击「⚡ 自动更新」→ 发送 pmv_update_apply 到后台 SW → 面板提示更新已应用/即将自动重载',
+            cu.btn === true && sentApply && /更新已应用/.test(String(cu.notifyText || '')),
+            '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；通知 display="' + cu.notifyDisplay + '" 文案="' + cu.notifyText + '"',
+            cu);
     }
 
     // ---- 收尾 ----
