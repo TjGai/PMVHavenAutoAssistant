@@ -1,16 +1,16 @@
 ================================================================
  PMV Haven Auto Assistant — 静态验证报告
 ================================================================
-生成时间 : 2027-01-01T03:20:19.615Z
+生成时间 : 2027-01-01T03:23:26.598Z
 目标目录 : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant
 Node     : v22.23.4
 文件指纹 :
-  manifest.json  sha256:c132fc0e4635339a…    1925 B  2027-01-01T03:20:02.244Z
-  content.js     sha256:65999337b710a8fa…   63176 B  2027-01-01T03:19:29.588Z
+  manifest.json  sha256:69a7aaf7722fbc7e…    1925 B  2027-01-01T03:23:15.600Z
+  content.js     sha256:201a8e73b060dd71…   63176 B  2027-01-01T03:23:15.594Z
   background.js  sha256:4f01575cd4f2b005…    6248 B  2024-01-01T00:00:00.000Z
-  popup.js       sha256:0233b7732d107872…   16738 B  2027-01-01T03:19:53.561Z
-  popup.html     sha256:d18335c277992b2e…    2894 B  2027-01-01T03:19:44.709Z
-  popup.css      sha256:9197ccbf2ab86e62…    9547 B  2027-01-01T03:19:57.261Z
+  popup.js       sha256:5d2c572b681eaecb…   16738 B  2027-01-01T03:23:15.597Z
+  popup.html     sha256:d68141de03b3f40b…    2894 B  2027-01-01T03:23:15.599Z
+  popup.css      sha256:a46cfcc87b7e1c53…    9547 B  2027-01-01T03:23:15.598Z
 
 ----------------------------------------------------------------
 [PASS] A.content.js语法检查 content.js
@@ -24,7 +24,7 @@ Node     : v22.23.4
 [PASS] B1      manifest_version === 3
          → manifest_version = 3
 [PASS] B2      version 格式合法
-         → version = 1.4.0
+         → version = 1.3.1
 [PASS] B3      content_scripts.matches 覆盖 /playlists 或「全站注入 + 脚本内路由守卫」
          → 全站注入 + 脚本内路由守卫：matches = https://pmvhaven.com/* , *://*.pmvhaven.com/*（不再限定 /playlists）；content.js 内 isPlaylis
            tRoute() 以 pathname 前缀判定 /playlists，并由 syncRoute() → startEngine()/stopEngine() 启停监控引擎，路由职责由 manifest 移交脚本内守卫
@@ -52,7 +52,7 @@ Node     : v22.23.4
 [PASS] D1      popup.js 引用的 DOM id 均存在于 popup.html
          → 9 处引用 / 9 个 id 全部命中: wrap, toggleGrid, statusDot, allOn, allOff, pageState, openSite, resetBtn, extVer
 [PASS] D2      版本号展示一致（popup / 页面面板 ↔ manifest.version）
-         → manifest v1.4.0；popup 动态读取 getManifest()；面板标题同步
+         → manifest v1.3.1；popup 动态读取 getManifest()；面板标题同步
 [PASS] E1      innerHTML 赋值次数 ≤1 且仅初始化
          → 未发现 .innerHTML 赋值（DOM 复用/增量更新）
 [WARN] E2      热路径内无 querySelectorAll('button')

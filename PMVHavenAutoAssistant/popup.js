@@ -1,9 +1,9 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.4.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.3.1)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
  * 新会话首次加载时通过 chrome.storage.session 标记复位全部开关。
- * v1.4.0：移除「总开关」—— 每个子功能各自直接生效，弹窗内不再有总开关按钮/锁死态；
+ * v1.3.1：移除「总开关」—— 每个子功能各自直接生效，弹窗内不再有总开关按钮/锁死态；
  * 版本号由 renderVersion() 从 manifest 动态读取（修复弹窗写死旧版本号）。
  *
  * 交互要点：
@@ -28,7 +28,7 @@
     const MENU_ORDER = ['shuffle', 'loop', 'fullscreen', 'nopause', 'sound', 'jump'];
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
-    // v1.4.0：去掉 master（总开关）。旧版残留的 auto_master 键不再读取也不再写入。
+    // v1.3.1：去掉 master（总开关）。旧版残留的 auto_master 键不再读取也不再写入。
     const DEFAULTS = {
         jump: false,
         sound: false,
@@ -183,7 +183,7 @@
     }
 
     function render() {
-        // v1.4.0：无总开关。任何子功能都可独立开关、直接生效。
+        // v1.3.1：无总开关。任何子功能都可独立开关、直接生效。
         const anyOn = SUB_KEYS.some(function (k) { return !!state[k]; });
         if (el.statusDot) el.statusDot.classList.toggle('off', !anyOn);
         el.allOn.disabled = false;

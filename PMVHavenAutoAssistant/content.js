@@ -64,7 +64,7 @@
     const MENU_ORDER = ['shuffle', 'loop', 'fullscreen', 'nopause', 'sound', 'jump'];
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
-    // v1.4.0：移除总开关。子功能直接生效，默认仍全关（每次新浏览器会话复位）；
+    // v1.3.1：移除总开关。子功能直接生效，默认仍全关（每次新浏览器会话复位）；
     // 旧版残留的 auto_master 键在存储读取/变更监听里会被直接忽略（见 IGNORED_KEYS）。
     const DEFAULTS = {
         jump: false,
@@ -89,7 +89,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.4.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.3.1';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -100,7 +100,7 @@
         maxMissingTime: 60,
         fullscreenRetryDelay: 15000,
         routePollInterval: 500,   // SPA 路由兜底检测：仅比较 pathname 字符串，无 DOM 操作
-        updateCheckInterval: 300000 // 更新检测间隔：每 5 分钟一次（v1.4.0 起）
+        updateCheckInterval: 300000 // 更新检测间隔：每 5 分钟一次（v1.3.1 起）
     };
 
     // v1.2.0 自动更新配置（公开仓库，Release 资产 PMVHavenAutoAssistant-v{ver}.crx）
@@ -121,7 +121,7 @@
     let notificationTimeout = null;
     let lastManualExitTime = 0;
     let isPseudoFullscreenActive = false;
-    // v1.4.0 全屏稳定化：退出信号合并（Esc / 原生全屏退出 / pointerlock 变化 / 可见性变化）
+    // v1.3.1 全屏稳定化：退出信号合并（Esc / 原生全屏退出 / pointerlock 变化 / 可见性变化）
     // 每次「计划外退出」只记一次账，统一压入 15s 重试窗口，避免「全屏↔退出」来回跳。
     let lastExitSignalAt = 0;
     let lastFsStateChangeAt = 0;
@@ -588,7 +588,7 @@
         allOff.textContent = '❄️一键关闭';
         bulkRow.appendChild(allOn);
         bulkRow.appendChild(allOff);
-        // v1.4.0：总开关已移除 —— 子功能按钮直接生效，不再需要主开关解锁
+        // v1.3.1：总开关已移除 —— 子功能按钮直接生效，不再需要主开关解锁
         bottom.appendChild(bulkRow);
 
         // 更新提示行（默认隐藏）：新版本时显示「自动更新」按钮 + 已是最新提示 + 手动检查按钮
@@ -708,7 +708,7 @@
             ui.protectTime.textContent = waitTime + 's';
         }
 
-        // ---- 六个子功能按钮（v1.4.0：无总开关，直接可点、直接生效） ----
+        // ---- 六个子功能按钮（v1.3.1：无总开关，直接可点、直接生效） ----
         SUB_KEYS.forEach(function (k) {
             const el = ui.btns[k];
             if (!el) return;
@@ -734,7 +734,7 @@
             ui.notify.textContent = '';
         }
 
-        // ---- 更新提示行（仅页面小面板内显示；v1.4.0：始终提供「🔄 检查更新」） ----
+        // ---- 更新提示行（仅页面小面板内显示；v1.3.1：始终提供「🔄 检查更新」） ----
         if (ui.updateRow) {
             const checking = !!(updateInfo && updateInfo.checking);
             // 检查更新按钮：常驻显示（检查中禁用 + 文案变化）
@@ -799,12 +799,12 @@
         refreshUI();
     }
 
-    // ==================== v1.2.0/v1.3.0/v1.4.0 自动更新（仅页面小面板内提示） ====================
-    // 每次使用（引擎启动时）检测一次；之后每 5 分钟复查一次（v1.4.0 起，原为 6 小时）。
+    // ==================== v1.2.0/v1.3.0/v1.3.1 自动更新（仅页面小面板内提示） ====================
+    // 每次使用（引擎启动时）检测一次；之后每 5 分钟复查一次（v1.3.1 起，原为 6 小时）。
     // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⚡ 自动更新」按钮：
     // 该按钮触发「完全自动更新」链路（后台 SW ↔ 本地守护进程，自动替换文件并自动重载扩展）；
     // 守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
-    // v1.4.0 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「自动更新」）。
+    // v1.3.1 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「自动更新」）。
     let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading, checking, manual }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
@@ -882,7 +882,7 @@
         setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate), false); }, 8000);
     }
 
-    // v1.4.0：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流限制）
+    // v1.3.1：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流限制）
     function manualCheckForUpdate() {
         if (updateCheckInFlight) return;
         showPanelNotification('正在检查最新版本…', 'info');
@@ -1132,7 +1132,7 @@
     function autoMaintenance() {
         if (!routeActive) return;
         const s = getLatestSettings();
-        // v1.4.0：总开关已移除 —— 监控始终运行，子功能各自按开关生效
+        // v1.3.1：总开关已移除 —— 监控始终运行，子功能各自按开关生效
         refreshActiveVideo();
         const v = getVideo();
         if (!v) return;
@@ -1149,7 +1149,7 @@
             const p = v.play();
             if (p && typeof p.catch === 'function') p.catch(function () {});
         }
-        // v1.4.0 全屏稳定化：只有「真正的全屏状态切换」才写 DOM（防「全屏↔退出」来回跳）：
+        // v1.3.1 全屏稳定化：只有「真正的全屏状态切换」才写 DOM（防「全屏↔退出」来回跳）：
         //  - 已处于虚拟全屏且目标未变：完全不写（不重置 style、不触碰属性）；
         //  - 目标换了（站点换 video 或选中的播放器变化）：先清旧标记、再挂新标记，只此一次；
         //  - 计划外退出（Esc / 原生全屏退出 / 指针锁变化）后 15s 内不回全屏，且每次重试至少间隔 1s；
@@ -1175,7 +1175,7 @@
             lastMaintenanceAt = now;
             autoMaintenance();
         }
-        // v1.4.0：每 5 分钟检查一次最新版本（updateCheckInterval=300000，与 in-flight 双重节流）
+        // v1.3.1：每 5 分钟检查一次最新版本（updateCheckInterval=300000，与 in-flight 双重节流）
         if (routeActive) checkForUpdate(false);
     }
 
@@ -1300,7 +1300,7 @@
         }
     }
 
-    // 全屏状态下按 Esc：退出虚拟全屏，面板恢复（v1.4.0：同步压入退出信号窗口 + 必要时退掉原生全屏，避免来回跳）
+    // 全屏状态下按 Esc：退出虚拟全屏，面板恢复（v1.3.1：同步压入退出信号窗口 + 必要时退掉原生全屏，避免来回跳）
     window.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && isPseudoFullscreenActive) {
             removeVirtualFullscreen();
