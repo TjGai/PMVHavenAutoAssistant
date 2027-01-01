@@ -1,11 +1,19 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.1.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.2.0  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
  *   @match                           -> manifest.content_scripts.matches
  * 核心逻辑（全屏自动隐藏/恢复、虚拟全屏、跳过卡顿、禁止静音、禁止暂停、
  * 随机播放、循环播放、总开关与各子功能开关）保持不变。
+ *
+ * v1.2.0：
+ *   - 默认全关：每次开启一个新浏览器会话（chrome.storage.session 标记）时，
+ *     所有开关（总开关 + 子功能）复位为关闭；用户当次会话内手动开启会持久化，
+ *     会话内刷新/跳转仍保持。
+ *   - 自动更新检测：每次使用（引擎启动时 + 面板可见期间每 6 小时）请求 GitHub
+ *     Release 最新版本号（api.github.com），与 manifest 版本比较；有新版本时
+ *     仅在页面内小面板底部显示提示行 + 「Update」按钮，点击下载 .crx。
  *
  * v1.1.0 稳定性修复：
  *   - SPA 路由：脚本在所有 pmvhaven 页面注入，由路由状态机在进入 /playlists* 时
@@ -50,14 +58,15 @@
     const MENU_ORDER = ['shuffle', 'loop', 'fullscreen', 'nopause', 'sound', 'jump'];
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
+    // v1.2.0：默认全关（每次新浏览器会话第一步就是复位为关闭）
     const DEFAULTS = {
-        master: true,
-        jump: true,
-        sound: true,
-        nopause: true,
-        shuffle: true,
-        loop: true,
-        fullscreen: true
+        master: false,
+        jump: false,
+        sound: false,
+        nopause: false,
+        shuffle: false,
+        loop: false,
+        fullscreen: false
     };
     const STORE_DEFAULTS = (function () {
         const o = {};
@@ -73,7 +82,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.1.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.2.0';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -83,8 +92,14 @@
         defaultVolume: 1.0,
         maxMissingTime: 60,
         fullscreenRetryDelay: 15000,
-        routePollInterval: 500    // SPA 路由兜底检测：仅比较 pathname 字符串，无 DOM 操作
+        routePollInterval: 500,   // SPA 路由兜底检测：仅比较 pathname 字符串，无 DOM 操作
+        updateCheckInterval: 21600000 // 更新检测最小间隔：6 小时一次
     };
+
+    // v1.2.0 自动更新配置（公开仓库，Release 资产 PMVHavenAutoAssistant-v{ver}.crx）
+    const REPO_API_LATEST = 'https://api.github.com/repos/TjGai/PMVHavenAutoAssistant/releases/latest';
+    const REPO_RELEASE_DOWNLOAD = 'https://github.com/TjGai/PMVHavenAutoAssistant/releases/download/v';
+    const RELEASE_ASSET_PREFIX = 'PMVHavenAutoAssistant-v';
 
     // ==================== 监控引擎状态 ====================
     let lastJumpTime = 0;
@@ -101,25 +116,60 @@
     let isPseudoFullscreenActive = false;
 
     // ==================== 设置持久化（替代 GM_setValue） ====================
-    function loadSettings() {
+    // v1.2.0：每次开启一个新浏览器会话，开关默认全部关闭。
+    // 用 chrome.storage.session 存「本次浏览器会话是否已初始化」标记——session 存储
+    // 随浏览器进程结束自动清空，所以下次开新浏览器时标记不存在 → 复位全部 auto_* = false。
+    // 同一会话内的页面刷新 / SPA 跳转 / 新开标签页都保留用户本次会话内手动开启的状态。
+    const SESSION_FLAG_KEY = 'pmv_boot_session_v1';
+    function freshSessionReset() {
         return new Promise(function (resolve) {
             let done = false;
-            const finish = function () { if (!done) { done = true; resolve(); } };
+            const finish = function (v) { if (!done) { done = true; resolve(v); } };
             try {
-                chrome.storage.local.get(STORE_DEFAULTS, function (items) {
-                    if (!chrome.runtime.lastError && items) {
-                        Object.keys(DEFAULTS).forEach(function (k) {
-                            const v = items['auto_' + k];
-                            if (typeof v === 'boolean') cache[k] = v;
+                chrome.storage.session.get(SESSION_FLAG_KEY, function (items) {
+                    if (items && items[SESSION_FLAG_KEY]) { finish(false); return; }
+                    const reset = {};
+                    Object.keys(DEFAULTS).forEach(function (k) { reset[storeKey(k)] = DEFAULTS[k]; });
+                    reset[SESSION_FLAG_KEY] = Date.now();
+                    try {
+                        chrome.storage.session.set(reset, function () {
+                            void chrome.runtime.lastError;
+                            try {
+                                chrome.storage.local.set(reset, function () {
+                                    void chrome.runtime.lastError;
+                                    finish(true);
+                                });
+                            } catch (err) { finish(true); }
                         });
-                    }
-                    finish();
+                    } catch (err) { finish(true); }
                 });
-            } catch (err) {
-                finish();
-            }
-            // 兜底：极端情况下 storage 回调不触发，1 秒后使用默认值继续
-            setTimeout(finish, 1000);
+            } catch (err) { finish(false); }
+            // 兜底：session 存储不可用（极老版本 Chrome）时不复位，走旧逻辑
+            setTimeout(function () { finish(false); }, 800);
+        });
+    }
+
+    function loadSettings() {
+        return freshSessionReset().then(function () {
+            return new Promise(function (resolve) {
+                let done = false;
+                const finish = function () { if (!done) { done = true; resolve(); } };
+                try {
+                    chrome.storage.local.get(STORE_DEFAULTS, function (items) {
+                        if (!chrome.runtime.lastError && items) {
+                            Object.keys(DEFAULTS).forEach(function (k) {
+                                const v = items['auto_' + k];
+                                if (typeof v === 'boolean') cache[k] = v;
+                            });
+                        }
+                        finish();
+                    });
+                } catch (err) {
+                    finish();
+                }
+                // 兜底：极端情况下 storage 回调不触发，1 秒后使用默认值继续
+                setTimeout(finish, 1000);
+            });
         });
     }
 
@@ -313,12 +363,16 @@
         btns: {},
         allOn: null,
         allOff: null,
-        master: null
+        master: null,
+        updateRow: null,
+        updateMsg: null,
+        updateBtn: null
     };
 
     function onPanelClick(e) {
         const id = e.target && e.target.id;
         if (!id) return;
+        if (id === 'btn-update') { triggerUpdate(); return; }
         const s = getLatestSettings();
         if (!s.master && id !== 'btn-master') return;
         if (id.indexOf('btn-') === 0) {
@@ -339,43 +393,125 @@
         const subBtnBase = 'padding:6px; cursor:pointer; border-radius:5px; border:none; font-weight:bold; color:#fff; font-size:11px; flex:1; transition:0.2s;';
         // 网格顺序与原版一致：shuffle nopause / loop sound / fullscreen jump
         const gridKeys = ['shuffle', 'nopause', 'loop', 'sound', 'fullscreen', 'jump'];
-        let gridHtml = '';
+
+        // 骨架用 DOM API 逐节点搭建（不用 innerHTML 拼接），避免站点 CSP / Trusted Types 拦截
+        const titleRow = document.createElement('div');
+        titleRow.setAttribute('style', 'font-size:10px; color:#aaa; margin-bottom:5px; border-bottom:1px solid #444;');
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = PANEL_TITLE;
+        titleRow.appendChild(titleSpan);
+
+        const statusRow = document.createElement('div');
+        statusRow.setAttribute('data-role', 'status');
+        statusRow.setAttribute('style', 'padding:4px 0; font-size:11px;');
+        statusRow.appendChild(document.createTextNode('状态: '));
+        const statusText = document.createElement('span');
+        statusText.setAttribute('data-role', 'statusText');
+        statusText.setAttribute('style', 'color:#0f0');
+        statusText.textContent = '监控中';
+        statusRow.appendChild(statusText);
+
+        const countRow = document.createElement('div');
+        countRow.setAttribute('data-role', 'count');
+        countRow.setAttribute('style', 'display:none; color:#ff5555; font-weight:bold; padding:4px 0; white-space:nowrap; overflow:hidden; font-size:10px;');
+        countRow.appendChild(document.createTextNode('⚠️故障: '));
+        const countReason = document.createElement('span');
+        countReason.setAttribute('data-role', 'countReason');
+        countReason.setAttribute('style', 'color:#fff');
+        const countPipe = document.createTextNode(' | ');
+        const countTime = document.createElement('b');
+        countTime.setAttribute('data-role', 'countTime');
+        countTime.setAttribute('style', 'color:#ff5555;');
+        countTime.textContent = '0s';
+        countRow.appendChild(countReason);
+        countRow.appendChild(countPipe);
+        countRow.appendChild(countTime);
+
+        const protectRow = document.createElement('div');
+        protectRow.setAttribute('data-role', 'protect');
+        protectRow.setAttribute('style', 'display:none; color:#3b82f6; font-weight:bold; padding:4px 0; font-size:10px;');
+        protectRow.appendChild(document.createTextNode('🎬 全屏保护中... '));
+        const protectTime = document.createElement('b');
+        protectTime.setAttribute('data-role', 'protectTime');
+        protectTime.setAttribute('style', 'color:#3b82f6;');
+        protectTime.textContent = '0s';
+        protectRow.appendChild(protectTime);
+
+        const grid = document.createElement('div');
+        grid.setAttribute('style', 'display:grid; grid-template-columns: 1fr 1fr; gap:5px; margin-top:5px;');
         gridKeys.forEach(function (k) {
-            gridHtml += '<div id="btn-' + k + '" style="' + btnBase + '">' + LABELS[k] + '</div>';
+            const cell = document.createElement('div');
+            cell.id = 'btn-' + k;
+            cell.setAttribute('style', btnBase);
+            cell.textContent = LABELS[k];
+            grid.appendChild(cell);
         });
 
-        // 唯一一次 innerHTML：搭建静态骨架，之后永不重建
-        panel.innerHTML =
-            '<div style="font-size:10px; color:#aaa; margin-bottom:5px; border-bottom:1px solid #444;">' +
-                '<span>' + PANEL_TITLE + '</span>' +
-            '</div>' +
-            '<div data-role="status" style="padding:4px 0; font-size:11px;">状态: <span data-role="statusText" style="color:#0f0">监控中</span></div>' +
-            '<div data-role="count" style="display:none; color:#ff5555; font-weight:bold; padding:4px 0; white-space:nowrap; overflow:hidden; font-size:10px;">⚠️故障: <span data-role="countReason" style="color:#fff"></span> | <b data-role="countTime" style="color:#ff5555;">0s</b></div>' +
-            '<div data-role="protect" style="display:none; color:#3b82f6; font-weight:bold; padding:4px 0; font-size:10px;">🎬 全屏保护中... <b data-role="protectTime" style="color:#3b82f6;">0s</b></div>' +
-            '<div style="display:grid; grid-template-columns: 1fr 1fr; gap:5px; margin-top:5px;">' + gridHtml + '</div>' +
-            '<div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">' +
-                '<div style="display:flex; gap:5px;">' +
-                    '<button id="btn-all-on" style="' + subBtnBase + ' background:#10b981;">⚡一键开启</button>' +
-                    '<button id="btn-all-off" style="' + subBtnBase + ' background:#555;">❄️一键关闭</button>' +
-                '</div>' +
-                '<button id="btn-master" style="width:100%; padding:6px; cursor:pointer; border-radius:5px; border:none; font-weight:bold; background:#10b981; color:#fff; font-size:11px;">🟢 ' + LABELS.master + '：开启</button>' +
-            '</div>' +
-            '<div data-role="notify" style="display:none; margin-top:5px; padding:5px; border-top:1px solid #333; font-size:11px;"></div>';
+        const bottom = document.createElement('div');
+        bottom.setAttribute('style', 'margin-top:8px; display:flex; flex-direction:column; gap:5px;');
+        const bulkRow = document.createElement('div');
+        bulkRow.setAttribute('style', 'display:flex; gap:5px;');
+        const allOn = document.createElement('button');
+        allOn.id = 'btn-all-on';
+        allOn.setAttribute('style', subBtnBase + ' background:#10b981;');
+        allOn.textContent = '⚡一键开启';
+        const allOff = document.createElement('button');
+        allOff.id = 'btn-all-off';
+        allOff.setAttribute('style', subBtnBase + ' background:#555;');
+        allOff.textContent = '❄️一键关闭';
+        bulkRow.appendChild(allOn);
+        bulkRow.appendChild(allOff);
+        const master = document.createElement('button');
+        master.id = 'btn-master';
+        master.setAttribute('style', 'width:100%; padding:6px; cursor:pointer; border-radius:5px; border:none; font-weight:bold; background:#ef4444; color:#fff; font-size:11px;');
+        master.textContent = '🔴 ' + LABELS.master + '：停止';
+        bottom.appendChild(bulkRow);
+        bottom.appendChild(master);
+
+        // 更新提示行（默认隐藏）：新版本时显示「Update」按钮 + 已是最新提示
+        const updateRow = document.createElement('div');
+        updateRow.setAttribute('data-role', 'update');
+        updateRow.setAttribute('style', 'display:none; margin-top:5px; padding-top:5px; border-top:1px solid #333; font-size:10px; color:#9ca3af;');
+        const updateMsg = document.createElement('div');
+        updateMsg.setAttribute('data-role', 'updateMsg');
+        const updateBtn = document.createElement('button');
+        updateBtn.id = 'btn-update';
+        updateBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:5px 0; cursor:pointer; border-radius:4px; border:none; font-weight:bold; background:#3b82f6; color:#fff; font-size:10px;');
+        updateBtn.textContent = '⬆️ Update';
+        updateRow.appendChild(updateMsg);
+        updateRow.appendChild(updateBtn);
+
+        const notify = document.createElement('div');
+        notify.setAttribute('data-role', 'notify');
+        notify.setAttribute('style', 'display:none; margin-top:5px; padding:5px; border-top:1px solid #333; font-size:11px;');
+
+        // 固定子节点顺序：标题 / 状态行 / 倒计时行 / 保护行 / 网格 / 一键+总开关 / 更新行 / 通知行
+        panel.appendChild(titleRow);
+        panel.appendChild(statusRow);
+        panel.appendChild(countRow);
+        panel.appendChild(protectRow);
+        panel.appendChild(grid);
+        panel.appendChild(bottom);
+        panel.appendChild(updateRow);
+        panel.appendChild(notify);
 
         document.body.appendChild(panel);
 
         // 缓存固定节点引用
-        ui.statusRow = panel.querySelector('[data-role="status"]');
-        ui.statusText = panel.querySelector('[data-role="statusText"]');
-        ui.countRow = panel.querySelector('[data-role="count"]');
-        ui.countReason = panel.querySelector('[data-role="countReason"]');
-        ui.countTime = panel.querySelector('[data-role="countTime"]');
-        ui.protectRow = panel.querySelector('[data-role="protect"]');
-        ui.protectTime = panel.querySelector('[data-role="protectTime"]');
-        ui.notify = panel.querySelector('[data-role="notify"]');
-        ui.allOn = panel.querySelector('#btn-all-on');
-        ui.allOff = panel.querySelector('#btn-all-off');
-        ui.master = panel.querySelector('#btn-master');
+        ui.statusRow = statusRow;
+        ui.statusText = statusText;
+        ui.countRow = countRow;
+        ui.countReason = countReason;
+        ui.countTime = countTime;
+        ui.protectRow = protectRow;
+        ui.protectTime = protectTime;
+        ui.notify = notify;
+        ui.allOn = allOn;
+        ui.allOff = allOff;
+        ui.master = master;
+        ui.updateRow = updateRow;
+        ui.updateMsg = updateMsg;
+        ui.updateBtn = updateBtn;
         ui.btns = {};
         gridKeys.forEach(function (k) { ui.btns[k] = panel.querySelector('#btn-' + k); });
 
@@ -409,6 +545,7 @@
 
         const notifyMsg = currentNotification ? currentNotification.message : '';
         const notifyColor = currentNotification ? currentNotification.color : '';
+        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0')) : '';
 
         const snapshot = [
             mode,
@@ -423,7 +560,8 @@
             s.loop ? '1' : '0',
             s.fullscreen ? '1' : '0',
             notifyMsg,
-            notifyColor
+            notifyColor,
+            updateState
         ].join('|');
         if (snapshot === lastSnapshot) return;
         lastSnapshot = snapshot;
@@ -461,16 +599,39 @@
 
         // ---- 总开关 ----
         ui.master.style.background = s.master ? '#10b981' : '#ef4444';
-        ui.master.textContent = s.master ? ('🟢 ' + LABELS.master + '：开启') : ('🔴 ' + LABELS.master + '：停止');
-
+        const masterText = s.master ? ('🟢 ' + LABELS.master + '：开启') : ('🔴 ' + LABELS.master + '：停止');
+        if (ui.master.textContent !== masterText) ui.master.textContent = masterText;
         // ---- 通知行 ----
         if (currentNotification) {
             ui.notify.style.display = '';
             ui.notify.style.color = currentNotification.color;
-            ui.notify.textContent = currentNotification.message;
+            if (ui.notify.textContent !== currentNotification.message) ui.notify.textContent = currentNotification.message;
         } else if (ui.notify.style.display !== 'none') {
             ui.notify.style.display = 'none';
             ui.notify.textContent = '';
+        }
+
+        // ---- 更新提示行（仅页面小面板内显示） ----
+        if (ui.updateRow) {
+            if (updateInfo && updateInfo.hasUpdate) {
+                ui.updateRow.style.display = '';
+                const msg1 = '🆕 发现新版本 v' + updateInfo.latest + '（当前 v' + updateInfo.current + '）';
+                if (ui.updateMsg.textContent !== msg1) ui.updateMsg.textContent = msg1;
+                ui.updateMsg.style.color = '#fbbf24';
+                ui.updateBtn.style.display = '';
+                const btnText = updateInfo.downloading ? '⏳ 下载中...' : '⬆️ Update';
+                if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
+                ui.updateBtn.style.opacity = updateInfo.downloading ? '0.6' : '1';
+            } else if (updateInfo && updateInfo.checked) {
+                ui.updateRow.style.display = '';
+                const msg2 = '✅ 已是最新版本 v' + updateInfo.current;
+                if (ui.updateMsg.textContent !== msg2) ui.updateMsg.textContent = msg2;
+                ui.updateMsg.style.color = '#9ca3af';
+                ui.updateBtn.style.display = 'none';
+            } else {
+                ui.updateRow.style.display = 'none';
+                ui.updateBtn.style.display = 'none';
+            }
         }
     }
 
@@ -485,6 +646,94 @@
             refreshUI();
         }, 3000);
         refreshUI();
+    }
+
+    // ==================== v1.2.0 自动更新检测（仅页面小面板内提示） ====================
+    // 每次使用（引擎启动时）检测一次；面板可见期间每 6 小时再查一次。
+    // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⬆️ Update」按钮，
+    // 点击后下载对应 Release 的 .crx（浏览器不允许扩展自安装，下载后按提示拖入扩展页）。
+    let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading }
+    let lastUpdateCheckAt = 0;
+    let updateCheckInFlight = false;
+
+    function currentVersion() {
+        try {
+            const m = (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function')
+                ? chrome.runtime.getManifest() : null;
+            if (m && m.version) return String(m.version);
+        } catch (err) { /* ignore */ }
+        return PANEL_TITLE.replace(/^.*v/, '');
+    }
+
+    // 版本号比较：返回 true 表示 remote 比 local 新（1.10.0 > 1.9.0）
+    function isVersionNewer(remote, local) {
+        const a = String(remote || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+        const b = String(local || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+        const n = Math.max(a.length, b.length);
+        for (let i = 0; i < n; i++) {
+            const x = a[i] || 0, y = b[i] || 0;
+            if (x > y) return true;
+            if (x < y) return false;
+        }
+        return false;
+    }
+
+    function checkForUpdate(force) {
+        const now = Date.now();
+        if (updateCheckInFlight) return;
+        // 每次使用（引擎启动时传 force=true）都要检测一次；周期复查（heartbeat 内）才做 6h 节流
+        if (!force && updateInfo && now - lastUpdateCheckAt < config.updateCheckInterval) return;
+        updateCheckInFlight = true;
+        lastUpdateCheckAt = now;
+        const current = currentVersion();
+        let finished = false;
+        const finish = function (latest, hasUpdate) {
+            if (finished) return;
+            finished = true;
+            updateCheckInFlight = false;
+            updateInfo = {
+                checked: true,
+                hasUpdate: !!hasUpdate,
+                latest: latest || current,
+                current: current,
+                url: hasUpdate ? (REPO_RELEASE_DOWNLOAD + String(latest).replace(/^v/i, '') + '/' + RELEASE_ASSET_PREFIX + String(latest).replace(/^v/i, '') + '.crx') : '',
+                downloading: false
+            };
+            refreshUI();
+        };
+        try {
+            fetch(REPO_API_LATEST, { cache: 'no-store' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (j) {
+                    const latest = j && typeof j.tag_name === 'string' ? j.tag_name.replace(/^v/i, '') : '';
+                    if (!latest) { finish('', false); return; }
+                    finish(latest, isVersionNewer(latest, current));
+                })
+                .catch(function () { finish('', false); });
+        } catch (err) { finish('', false); }
+        // 兜底：网络挂起时 8s 后结束，避免一直卡在 in-flight
+        setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate)); }, 8000);
+    }
+
+    function triggerUpdate() {
+        if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
+        updateInfo.downloading = true;
+        refreshUI();
+        showPanelNotification('正在下载 v' + updateInfo.latest + '，完成后请拖入扩展页安装', 'info');
+        const url = updateInfo.url;
+        try {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'PMVHavenAutoAssistant-v' + updateInfo.latest + '.crx';
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 2000);
+        } catch (err) { /* ignore */ }
+        setTimeout(function () {
+            if (updateInfo) { updateInfo.downloading = false; refreshUI(); }
+            showPanelNotification('已开始下载更新包：解压/拖入 chrome://extensions 即可升级', 'success');
+        }, 1500);
     }
 
     // ==================== 监控引擎 ====================
@@ -718,6 +967,8 @@
             lastMaintenanceAt = now;
             autoMaintenance();
         }
+        // 面板可见期间低频复查更新（内部有 updateCheckInterval=6h 与 in-flight 双重节流）
+        if (routeActive) checkForUpdate(false);
     }
 
     // ==================== DOM 变更监听（合并 + 降噪） ====================
@@ -787,6 +1038,7 @@
                 domObserver.observe(document.documentElement || document, { childList: true, subtree: true });
             } catch (err) { domObserver = null; }
         }
+        checkForUpdate(true); // 每次使用（进入播放列表页启动引擎）都检测是否有新版本
     }
 
     function stopEngine() {

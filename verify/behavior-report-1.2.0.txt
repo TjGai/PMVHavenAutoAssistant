@@ -1,0 +1,732 @@
+================================================================
+ PMV Haven Auto Assistant — 无头 Chrome 行为验证报告  [v1.2.0]
+================================================================
+生成时间   : 2027-01-01T02:09:10.086Z
+插件目录   : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant  (manifest version 1.2.0)
+content.js : sha256:dd8149f53e43c05c4d8ae313d7f56dbd840c3804528f1841d3f0b98d2bb19024
+浏览器     : Google Chrome 159.0.8154.113  (--headless=new, --window-size=1280x800, --autoplay-policy=no-user-gesture-required, --mute-audio, --no-sandbox[宿主沙箱限制], --remote-allow-origins=*)
+运行命令   : node verify/harness/run.js --target /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant --label v1.2.0 --report /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/verify/behavior-report-1.2.0.txt
+Node       : v22.23.4
+桩服务     : http://127.0.0.1:56006  （任意 pathname 返回同一桩页；/content.js 透传插件源码）
+注入方式   : 桩页 <script src="/probe.js">（mock chrome.storage.local / chrome.storage.onChanged / chrome.runtime + 打点）→ <script src="/content.js">
+视频源     : canvas.captureStream(15) → video.srcObject → play()（真实 paused=false / readyState=4 / currentTime 递增）
+判定口径   : 「仍为 fixed 全屏」= getComputedStyle(video).position==="fixed" 且 rect 覆盖整个视口（width/height ≥ innerWidth/innerHeight-1，left/top=0）
+
+----------------------------------------------------------------
+[PASS] S1a SPA 首次进入：初始 /home（非 /playlists）加载后 3s 内不出现面板 #v-monitor-haven
+         → pathname=/home；观测 3003.2ms / 120 次采样：面板可见=false，面板存在=false；活跃 interval(全量)=[500]，其中引擎类(500/1000)=[500]（仅 500ms 路由轮询，无 1000ms 心跳）
+[PASS] S1b SPA 首次进入：history.pushState → /playlists/692f936e95322c2d4d26892f（不刷新）后面板自动出现且可见
+         → pushState 后 500.5ms 面板可见（display=block；首次创建于 500.5ms）；pathname=/playlists/692f936e95322c2d4d26892f；面板尺寸 246×254；标题="HAVEN MONITOR v1.2.0"；活跃 interval=
+           [500,1000]，心跳 1000ms 已启动=true
+[PASS] S1c SPA 路由切换为客户端跳转（无整页刷新）
+         → pageToken 不变=true；performance navigation 条目数=1；pathname=/playlists/692f936e95322c2d4d26892f
+[PASS] S3a 全屏标记 data-pmv-fs="1" 出现，且 CSS 以属性选择器生效（position:fixed 覆盖视口）
+         → video[data-pmv-fs]="1"；computed position=fixed；rect=1280×657 @(0,0)；viewport=1280×657；style#auto-fullscreen-style 存在=true，disabled=false；CSS 前缀="video
+           [data-pmv-fs="1"] { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 214
+           74836…"；video paused=false readyState=4 currentTime=0.08
+[PASS] S3b 全屏抗重写：每 300ms 重写 video.className 持续 6s，每 100ms 采样是否仍为 fixed 全屏
+         → 采样 60 次 / className 重写 20 次：position≠fixed 的采样=0，非全屏采样（闪烁次数）=0，data-pmv-fs 缺失采样=0；position 取值集合=[fixed]；覆盖尺寸 min=1280×657 max=1280×657（viewport 1280×6
+           57）；结束时 className="react-re-render-20"，style.disabled=false
+[PASS] S4  属性守护：手动 removeAttribute("data-pmv-fs") 后 100ms 内补回为 "1"
+         → 5 次试验补回耗时(ms)=[0.1, 0.1, 0.1, 4.9, 4.9]，最大 4.9ms；全部补回=true；最终 attr=1，position=fixed
+[PASS] S8  同一 /playlists 前缀内切换路由（resetForRouteChange → unbindVideo + 重新绑定）：全屏标记/心跳/样式保持稳定
+         → pushState 后 1200ms / 24 次采样：data-pmv-fs="1" 保持=24/24；position:fixed 保持=24/24；style.disabled=false 保持=24/24；1000ms 心跳保持=24/24；面板可见采样=0；pathname=/playli
+           sts/bbbbbbbbbbbbbbbbbbbbbbbb；video paused=false currentTime=7.9；活跃 interval=[100,500,1000]；页面错误=0
+[PASS] S2a 离开路由：pushState 回 /home → 面板隐藏（display:none）+ 全屏标记移除 + style.disabled=true
+         → pushState 后 391.7ms 完成清理：panel.style.display=none（computed=none）；data-pmv-fs 已移除=true；style.disabled=true；video position=static；活跃 interval=[100,500]
+[PASS] S2b 离开路由后引擎停止：1000ms 心跳已清除、class 重写不再回写标记、面板保持隐藏
+         → 离开后继续重写 className 10 次 / 1501.6ms：标记被回写=false；面板再次可见=false；position=static（期间非 static 观测=null）；style.disabled=true；活跃 interval=[100,500]，引擎类=[500]（仅剩 
+           500ms 路由轮询）
+[PASS] S2c 离开路由后，旧 video 的媒体事件（pause）不应使面板复显 / 重新全屏 / 恢复 style（/home 上应保持静止）
+         → video paused 前=false 后=true；video 收到的媒体事件=[pause@1,pause@2]；派发后 600ms：面板 display=none（computed=none，期间显示轨迹=[{"t":8,"d":"none"}]）；data-pmv-fs=null；styl
+           e.disabled=true；video position=static（rect 640×360）；活跃 interval=[100,500]
+[PASS] S7a 再次进入 /playlists 路由：引擎重启（1000ms 心跳恢复 + 全屏标记重新应用）
+         → pushState 后 390.7ms：心跳 1000ms 已恢复=true；data-pmv-fs="1" 重新应用=true；video position=fixed；面板 display=none；活跃 interval=[10,100,500,1000]；pathname=/playlist
+           s/aaaaaaaaaaaaaaaaaaaaaaaa
+[PASS] S7b 再次离开 /playlists → /home：清理仍生效（面板隐藏、标记移除、style disabled、心跳清除）
+         → pushState 后 501.5ms：panel.style.display=none；标记移除=true；style.disabled=true；position=static；活跃 interval=[100,500]，引擎类=[500]
+[PASS] S2d 离开路由后站点卸载播放器（移除 video 节点）不应使面板在 /home 重新出现
+         → 移除前 display=none（video paused=false）；移除后 700ms 内面板保持 display=none（computed=none）；video 收到的媒体事件=[pause@1]；活跃 interval=[100,500]
+[PASS] S5a 多 video 选择：小尺寸 paused 预览 + 大尺寸 playing 主播放器 → 全屏标记落在正在播放的大 video 上
+         → 初始布局 主=640×360 预览=160×90；主 video：paused=false readyState=4 currentTime=3.28 fsAttr=1 position=fixed 全屏 rect=1280×657；data-pmv-fs="1" 出现耗时 21.1ms；跨 >2.
+           5s refreshActiveVideo 周期观察 3200ms / 32 次采样：主 video 被标记=32，预览被标记=0，都未标记=0，同时标记=0；标记序列=[{"t":102,"v":"main"}]
+[PASS] S5b 多 video 选择：小尺寸 paused 预览 video 全程未被标记
+         → 预览 video：paused=true readyState=0 尺寸=160×90 fsAttr=null position=static；被标记采样数=0/32
+[PASS] S6a 回归：面板 innerHTML 只写 ≤1 次（仅 createPanel 初始化）
+         → 全程 innerHTML 写入 0 次（Esc 后 0 次）：[]；#v-monitor-haven 节点数=1
+[PASS] S6b 回归：虚拟全屏 <style> 只创建 1 次（含 15s 倒计时期间多次维护）
+         → document.createElement("style") 次数=1（Esc 后 1）；页面中 style#auto-fullscreen-style 节点数=1
+[PASS] S6c 回归：innerText 访问次数为 0（全部改用 textContent）
+         → innerText getter/setter 调用次数=0（Esc 后 0）
+[PASS] S6d 回归：倒计时 15s 结束派发 keydown n 恰好 1 次（单周期内无重复）
+         → 首次 n：页面加载后 15038.8ms（probe 加载于 14.3ms，差值≈15025ms，预期≈15000ms 倒计时）；key="n" keyCode=78 bubbles=true target=document；首次触发时计数=1；再等 2.5s 后累计=1；Esc 后 1.2s 累计
+           =1
+[PASS] S6e 回归：Esc 退出全屏（标记移除、style.disabled=true、面板恢复可见）
+         → Esc 前：fsMark=1 style.disabled=false 面板 display=none position=fixed；Esc 后：fsMark=null style.disabled=true 面板 display=block（inline=block）position=static
+           ；面板文本="HAVEN MONITOR v1.2.0状态: 暂停中⚠️故障: 资源丢失 | 15s🎬 全屏保护中... 15s随机播放禁止暂停循环播放禁止静音全屏播放跳过卡顿⚡一键开启❄️一键关闭🟢 总开关：开启✅ 已是最新版本 v1.2.0⬆️ Update退出全屏，面板已恢复"
+[PASS] S6f 回归：Esc 退出后 1.2s 内保持退出态（15s 重试窗口内不回全屏、无额外 keydown n、面板保持可见）
+         → Esc 后 1.2s：fsMark=null style.disabled=true 面板 display=block keyN 累计=1 innerHTML 写入=0 style 创建=1 innerText=0；面板文本="HAVEN MONITOR v1.2.0状态: 暂停中⚠️故障: 资源丢
+           失 | 15s🎬 全屏保护中... 15s随机播放禁止暂停循环播放禁止静音全屏播放跳过卡顿⚡一键开启❄️一键关闭🟢 总开关：开启✅ 已是最新版本 v1.2.0⬆️ Update退出全屏，面板已恢复"；活跃 interval=[500,1000]
+[PASS] V1  v1.2.0 新会话默认全关：session 旗标为空时全部 auto_* 被复位为 false，面板总开关显示停止
+         → 面板出现=true（486.9ms）；复位后 storage={"master":false,"jump":false,"sound":false,"nopause":false,"shuffle":false,"loop":false,"fullscreen":false}；session 旗标已
+           写入=true；总开关按钮="🔴 总开关：停止" background=rgb(239, 68, 68)；面板 display=block
+[PASS] V2  v1.2.0 自动 Update：检测到远端新版本 v1.3.0 → 小面板内显示新版本提示与「Update」按钮
+         → 面板存在=true；updateRow display="block"；Update 按钮 display="inline-block" 文案="⬆️ Update"；提示="🆕 发现新版本 v1.3.0（当前 v1.2.0）"
+----------------------------------------------------------------
+汇总: PASS 23 / FAIL 0  (共 23 项)
+  · 核心断言（任务要求 1)~6) 及路由/清理/重入回归）: PASS 21 / FAIL 0
+  · 附加鲁棒性（离开路由后旧 video 媒体事件，S2c/S2d）: PASS 2 / FAIL 0
+结论: PASS（全部 23 项行为断言通过）
+================================================================
+================================================================
+
+附：页面异常 / console.error 捕获
+  page exceptions (0): 无
+  console.error  (0): 无
+
+附：原始采样数据（JSON）
+---- S1a ----
+{
+  "seen": false,
+  "firstAtMs": null,
+  "samples": 120,
+  "lastDisplay": null,
+  "lastExists": false,
+  "pathname": "/home",
+  "intervals": [
+    500
+  ],
+  "elapsed": 3003.2
+}
+---- S1b ----
+{
+  "appeared": true,
+  "ms": 500.5,
+  "createdMs": 500.5,
+  "display": "block",
+  "pathname": "/playlists/692f936e95322c2d4d26892f",
+  "intervals": [
+    500,
+    1000
+  ],
+  "panelRect": {
+    "w": 246,
+    "h": 254
+  },
+  "title": "HAVEN MONITOR v1.2.0"
+}
+---- S1c ----
+{
+  "tokenBefore": "esx5696ige4-1798769308483",
+  "after": {
+    "token": "esx5696ige4-1798769308483",
+    "navEntries": 1,
+    "pathname": "/playlists/692f936e95322c2d4d26892f",
+    "href": "http://127.0.0.1:56006/playlists/692f936e95322c2d4d26892f"
+  }
+}
+---- S3a ----
+{
+  "marked": true,
+  "ms": 21.2,
+  "attr": "1",
+  "position": "fixed",
+  "rect": {
+    "x": 0,
+    "y": 0,
+    "w": 1280,
+    "h": 657
+  },
+  "viewport": {
+    "w": 1280,
+    "h": 657
+  },
+  "styleExists": true,
+  "styleDisabled": false,
+  "styleText": "video[data-pmv-fs=\"1\"] { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 21474836",
+  "panelDisplay": "none",
+  "paused": false,
+  "readyState": 4,
+  "currentTime": 0.08
+}
+---- S3b ----
+{
+  "samples": 60,
+  "rewrites": 20,
+  "notFixed": 0,
+  "notFull": 0,
+  "flickers": 0,
+  "attrMissing": 0,
+  "allAttr1": true,
+  "uniquePositions": [
+    "fixed"
+  ],
+  "minW": 1280,
+  "maxW": 1280,
+  "minH": 657,
+  "maxH": 657,
+  "viewport": {
+    "w": 1280,
+    "h": 657
+  },
+  "finalClass": "react-re-render-20",
+  "styleDisabled": false,
+  "first3": [
+    {
+      "t": 101,
+      "pos": "fixed",
+      "w": 1280,
+      "h": 657,
+      "attr": "1",
+      "cls": "",
+      "full": true
+    },
+    {
+      "t": 202,
+      "pos": "fixed",
+      "w": 1280,
+      "h": 657,
+      "attr": "1",
+      "cls": "",
+      "full": true
+    },
+    {
+      "t": 301,
+      "pos": "fixed",
+      "w": 1280,
+      "h": 657,
+      "attr": "1",
+      "cls": "react-re-render-1",
+      "full": true
+    }
+  ],
+  "last2": [
+    {
+      "t": 5901,
+      "pos": "fixed",
+      "w": 1280,
+      "h": 657,
+      "attr": "1",
+      "cls": "react-re-render-19",
+      "full": true
+    },
+    {
+      "t": 6002,
+      "pos": "fixed",
+      "w": 1280,
+      "h": 657,
+      "attr": "1",
+      "cls": "react-re-render-20",
+      "full": true
+    }
+  ]
+}
+---- S4 ----
+{
+  "trials": [
+    {
+      "restored": true,
+      "ms": 0.1
+    },
+    {
+      "restored": true,
+      "ms": 0.1
+    },
+    {
+      "restored": true,
+      "ms": 0.1
+    },
+    {
+      "restored": true,
+      "ms": 4.9
+    },
+    {
+      "restored": true,
+      "ms": 4.9
+    }
+  ],
+  "maxMs": 4.9,
+  "allRestored": true,
+  "finalAttr": "1",
+  "finalPosition": "fixed"
+}
+---- S8 ----
+{
+  "durMs": 1200,
+  "samples": 24,
+  "markedSamples": 24,
+  "fixedSamples": 24,
+  "styleOnSamples": 24,
+  "panelShownSamples": 0,
+  "hbSamples": 24,
+  "pathname": "/playlists/bbbbbbbbbbbbbbbbbbbbbbbb",
+  "intervals": [
+    100,
+    500,
+    1000
+  ],
+  "attr": "1",
+  "styleDisabled": false,
+  "position": "fixed",
+  "paused": false,
+  "currentTime": 7.9,
+  "errors": []
+}
+---- S2a ----
+{
+  "ok": true,
+  "ms": 391.7,
+  "panelInlineDisplay": "none",
+  "panelComputedDisplay": "none",
+  "markGone": true,
+  "styleDisabled": true,
+  "position": "static",
+  "pathname": "/home",
+  "intervals": [
+    100,
+    500
+  ]
+}
+---- S2b ----
+{
+  "markReadded": false,
+  "panelShown": false,
+  "nonStaticPositionSeen": null,
+  "position": "static",
+  "styleDisabled": true,
+  "intervals": [
+    100,
+    500
+  ],
+  "pathname": "/home",
+  "rewrites": 10,
+  "elapsed": 1501.6
+}
+---- S2c ----
+{
+  "durMs": 600,
+  "before": "none",
+  "pausedBefore": false,
+  "pausedAfter": true,
+  "inlineRightAfterDispatch": "none",
+  "seenEvents": [
+    "pause@1",
+    "pause@2"
+  ],
+  "displayTrace": [
+    {
+      "t": 8,
+      "d": "none"
+    }
+  ],
+  "shownAt": null,
+  "panelInline": "none",
+  "panelComputed": "none",
+  "panelText": "",
+  "fsAttrAtEnd": null,
+  "styleDisabledAtEnd": true,
+  "positionAtEnd": "static",
+  "rectAtEnd": {
+    "w": 640,
+    "h": 360
+  },
+  "pathname": "/home",
+  "intervals": [
+    100,
+    500
+  ]
+}
+---- S7a ----
+{
+  "ok": true,
+  "ms": 390.7,
+  "heartbeat": true,
+  "marked": true,
+  "intervals": [
+    10,
+    100,
+    500,
+    1000
+  ],
+  "pathname": "/playlists/aaaaaaaaaaaaaaaaaaaaaaaa",
+  "panelDisplay": "none",
+  "position": "fixed"
+}
+---- S7b ----
+{
+  "ok": true,
+  "ms": 501.5,
+  "panelInlineDisplay": "none",
+  "panelComputedDisplay": "none",
+  "markGone": true,
+  "styleDisabled": true,
+  "position": "static",
+  "pathname": "/home",
+  "intervals": [
+    100,
+    500
+  ]
+}
+---- S2d ----
+{
+  "durMs": 700,
+  "before": "none",
+  "pausedBefore": false,
+  "shownAt": null,
+  "panelInline": "none",
+  "panelComputed": "none",
+  "panelText": "",
+  "seenEvents": [
+    "pause@1"
+  ],
+  "videoConnected": false,
+  "pathname": "/home",
+  "intervals": [
+    100,
+    500
+  ]
+}
+---- S5a ----
+{
+  "playing": {
+    "ok": true,
+    "paused": false,
+    "readyState": 4,
+    "currentTime": 0.06,
+    "muted": false,
+    "ms": 51.2
+  },
+  "st0": {
+    "viewport": {
+      "w": 1280,
+      "h": 657
+    },
+    "initialRects": {
+      "main": {
+        "w": 640,
+        "h": 360
+      },
+      "preview": {
+        "w": 160,
+        "h": 90
+      }
+    },
+    "videos": [
+      {
+        "id": "main-video",
+        "paused": false,
+        "readyState": 4,
+        "currentTime": 0.06,
+        "muted": false,
+        "volume": 1,
+        "fsAttr": "1",
+        "className": "main",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 657
+        },
+        "position": "fixed",
+        "display": "block"
+      },
+      {
+        "id": "preview-video",
+        "paused": true,
+        "readyState": 0,
+        "currentTime": 0,
+        "muted": true,
+        "volume": 1,
+        "fsAttr": null,
+        "className": "preview",
+        "rect": {
+          "x": 8,
+          "y": 8,
+          "w": 160,
+          "h": 90
+        },
+        "position": "static",
+        "display": "block"
+      }
+    ]
+  },
+  "fs": {
+    "marked": true,
+    "ms": 21.1,
+    "attr": "1",
+    "position": "fixed",
+    "rect": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 657
+    },
+    "viewport": {
+      "w": 1280,
+      "h": 657
+    },
+    "styleExists": true,
+    "styleDisabled": false,
+    "styleText": "video[data-pmv-fs=\"1\"] { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 21474836",
+    "panelDisplay": "none",
+    "paused": false,
+    "readyState": 4,
+    "currentTime": 0.08
+  },
+  "marks": {
+    "durMs": 3200,
+    "mainMarked": 32,
+    "previewMarked": 0,
+    "neither": 0,
+    "both": 0,
+    "samples": 32,
+    "seq": [
+      {
+        "t": 102,
+        "v": "main"
+      }
+    ]
+  },
+  "st1": {
+    "viewport": {
+      "w": 1280,
+      "h": 657
+    },
+    "initialRects": {
+      "main": {
+        "w": 640,
+        "h": 360
+      },
+      "preview": {
+        "w": 160,
+        "h": 90
+      }
+    },
+    "videos": [
+      {
+        "id": "main-video",
+        "paused": false,
+        "readyState": 4,
+        "currentTime": 3.28,
+        "muted": false,
+        "volume": 1,
+        "fsAttr": "1",
+        "className": "main",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 657
+        },
+        "position": "fixed",
+        "display": "block"
+      },
+      {
+        "id": "preview-video",
+        "paused": true,
+        "readyState": 0,
+        "currentTime": 0,
+        "muted": true,
+        "volume": 1,
+        "fsAttr": null,
+        "className": "preview",
+        "rect": {
+          "x": 8,
+          "y": 8,
+          "w": 160,
+          "h": 90
+        },
+        "position": "static",
+        "display": "block"
+      }
+    ]
+  }
+}
+---- S5b ----
+{
+  "preview": {
+    "id": "preview-video",
+    "paused": true,
+    "readyState": 0,
+    "currentTime": 0,
+    "muted": true,
+    "volume": 1,
+    "fsAttr": null,
+    "className": "preview",
+    "rect": {
+      "x": 8,
+      "y": 8,
+      "w": 160,
+      "h": 90
+    },
+    "position": "static",
+    "display": "block"
+  },
+  "marks": {
+    "durMs": 3200,
+    "mainMarked": 32,
+    "previewMarked": 0,
+    "neither": 0,
+    "both": 0,
+    "samples": 32,
+    "seq": [
+      {
+        "t": 102,
+        "v": "main"
+      }
+    ]
+  }
+}
+---- S6a ----
+{
+  "snap1": [],
+  "snap2": []
+}
+---- S6b ----
+{
+  "styleCreateCount": 1,
+  "stack": [
+    {
+      "t": 18.7,
+      "stack": "    at Document.createElement (http://127.0.0.1:56006/probe.js:123:35) |     at ensureFsStyle (http://127.0.0.1:56006/content.js:262:27) |     at applyVirtualFullscreen (http://127.0.0.1:56006/content.js:305:23)"
+    }
+  ]
+}
+---- S6c ----
+{
+  "innerTextOps": 0
+}
+---- S6d ----
+{
+  "kn": {
+    "got": true,
+    "sinceEvalMs": 15021.5,
+    "tSincePageLoadMs": 15038.8,
+    "key": "n",
+    "keyCode": 78,
+    "bubbles": true,
+    "target": "document",
+    "count": 1,
+    "probeLoadedAt": 14.3
+  },
+  "keyN_snap1": [
+    {
+      "t": 15038.8,
+      "key": "n",
+      "keyCode": 78,
+      "bubbles": true,
+      "target": "document",
+      "isTrusted": false
+    }
+  ],
+  "keyN_snap2": [
+    {
+      "t": 15038.8,
+      "key": "n",
+      "keyCode": 78,
+      "bubbles": true,
+      "target": "document",
+      "isTrusted": false
+    }
+  ]
+}
+---- S6e ----
+{
+  "dispatchedOn": "body",
+  "before": {
+    "fsMark": "1",
+    "styleDisabled": false,
+    "panelDisplay": "none",
+    "position": "fixed"
+  },
+  "after": {
+    "fsMark": null,
+    "styleDisabled": true,
+    "panelDisplay": "block",
+    "panelInlineDisplay": "block",
+    "position": "static",
+    "panelText": "HAVEN MONITOR v1.2.0状态: 暂停中⚠️故障: 资源丢失 | 15s🎬 全屏保护中... 15s随机播放禁止暂停循环播放禁止静音全屏播放跳过卡顿⚡一键开启❄️一键关闭🟢 总开关：开启✅ 已是最新版本 v1.2.0⬆️ Update退出全屏，面板已恢复"
+  }
+}
+---- S6f ----
+{
+  "t": 18783.3,
+  "innerHTMLWrites": [],
+  "styleCreateCount": 1,
+  "styleCreateStack": [
+    {
+      "t": 18.7,
+      "stack": "    at Document.createElement (http://127.0.0.1:56006/probe.js:123:35) |     at ensureFsStyle (http://127.0.0.1:56006/content.js:262:27) |     at applyVirtualFullscreen (http://127.0.0.1:56006/content.js:305:23)"
+    }
+  ],
+  "innerTextOps": 0,
+  "keyN": [
+    {
+      "t": 15038.8,
+      "key": "n",
+      "keyCode": 78,
+      "bubbles": true,
+      "target": "document",
+      "isTrusted": false
+    }
+  ],
+  "keyNCount": 1,
+  "fsMark": null,
+  "styleDisabled": true,
+  "styleCount": 1,
+  "panelCount": 1,
+  "panelDisplay": "block",
+  "panelInlineDisplay": "block",
+  "panelText": "HAVEN MONITOR v1.2.0状态: 暂停中⚠️故障: 资源丢失 | 15s🎬 全屏保护中... 15s随机播放禁止暂停循环播放禁止静音全屏播放跳过卡顿⚡一键开启❄️一键关闭🟢 总开关：开启✅ 已是最新版本 v1.2.0⬆️ Update退出全屏，面板已恢复",
+  "intervals": [
+    500,
+    1000
+  ],
+  "pathname": "/playlists/692f936e95322c2d4d26892f",
+  "errors": []
+}
+---- V1 ----
+{
+  "r": {
+    "appeared": true,
+    "ms": 486.9,
+    "createdMs": 486.9,
+    "display": "block",
+    "pathname": "/playlists/aaaaaaaaaaaaaaaaaaaaaaaa",
+    "intervals": [
+      500,
+      1000
+    ],
+    "panelRect": {
+      "w": 246,
+      "h": 254
+    },
+    "title": "HAVEN MONITOR v1.2.0"
+  },
+  "st": {
+    "store": {
+      "master": false,
+      "jump": false,
+      "sound": false,
+      "nopause": false,
+      "shuffle": false,
+      "loop": false,
+      "fullscreen": false
+    },
+    "sessionFlag": true,
+    "masterBtn": "🔴 总开关：停止",
+    "masterBg": "rgb(239, 68, 68)",
+    "panelDisplay": "block"
+  }
+}
+---- V2 ----
+{
+  "panel": true,
+  "rowDisplay": "block",
+  "btnDisplay": "inline-block",
+  "btnText": "⬆️ Update",
+  "msg": "🆕 发现新版本 v1.3.0（当前 v1.2.0）",
+  "fakeLatest": "v1.3.0",
+  "panelText": "HAVEN MONITOR v1.2.0状态: 已停止⚠️故障: | 0s🎬 全屏保护中... 0s随机播放禁止暂停循环播放禁止静音全屏播放跳过卡顿⚡一键开启❄️一键关闭🔴 总开关：停止🆕 发现新版本 v1.3.0（当前 v1.2.0）⬆️ Update"
+}
+

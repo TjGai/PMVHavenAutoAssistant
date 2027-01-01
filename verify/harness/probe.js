@@ -42,7 +42,36 @@
                 addListener: function (fn) { if (typeof fn === 'function') changeListeners.push(fn); }
             }
         },
-        runtime: { lastError: undefined, id: 'pmv-harness' }
+        runtime: {
+            lastError: undefined,
+            id: 'pmv-harness',
+            getManifest: function () { return { version: '1.2.0' }; }
+        }
+    };
+
+    // v1.2.0：模拟 chrome.storage.session（随浏览器会话存在；默认「新会话」= 空）
+    // 也 mock 掉外部网络请求，避免 content.js 的 GitHub 版本检测在验证环境里访问外网。
+    var sessionStore = {};
+    window.__sessionStore = sessionStore;
+    window.chrome.storage.session = {
+        get: function (key, cb) {
+            var out = {};
+            if (typeof key === 'string') { if (key in sessionStore) out[key] = sessionStore[key]; }
+            setTimeout(function () { if (typeof cb === 'function') cb(out); }, 0);
+        },
+        set: function (patch, cb) {
+            Object.keys(patch || {}).forEach(function (k) { sessionStore[k] = patch[k]; });
+            setTimeout(function () { if (typeof cb === 'function') cb(); }, 0);
+        }
+    };
+    // fetch mock：默认返回「非 ok」（不触网）；window.__fakeLatest 可控制版本检测返回值
+    window.__fakeLatest = '';
+    window.fetch = function (url) {
+        var tag = (window.__fakeLatest || '').trim();
+        if (String(url).indexOf('api.github.com') >= 0 && tag) {
+            return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ tag_name: tag }); } });
+        }
+        return Promise.resolve({ ok: false, json: function () { return Promise.resolve(null); } });
     };
 
     // ---------- 2) instrumentation ----------

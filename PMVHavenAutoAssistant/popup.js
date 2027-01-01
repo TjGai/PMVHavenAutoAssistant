@@ -1,6 +1,8 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.1.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.2.0)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
- * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>，默认全部为 true。
+ * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
+ * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
+ * 新会话首次加载时通过 chrome.storage.session 标记复位全部开关。
  *
  * 交互要点：
  *  - 首帧：HTML 先显示中性骨架（.wrap.is-loading），storage + 当前标签页都就绪后一次性淡入真实内容，避免默认态闪烁。
@@ -26,13 +28,13 @@
     const SUB_KEYS = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'];
 
     const DEFAULTS = {
-        master: true,
-        jump: true,
-        sound: true,
-        nopause: true,
-        shuffle: true,
-        loop: true,
-        fullscreen: true
+        master: false,
+        jump: false,
+        sound: false,
+        nopause: false,
+        shuffle: false,
+        loop: false,
+        fullscreen: false
     };
 
     const PLAYLIST_URL = 'https://pmvhaven.com/playlists';
@@ -177,7 +179,7 @@
         el.resetBtn.classList.remove('done');
         el.resetBtn.textContent = '恢复默认';
         el.resetBtn.disabled = isDefaultState();
-        el.resetBtn.setAttribute('title', el.resetBtn.disabled ? '当前已是默认设置（全部开启）' : '全部恢复为默认（开启）');
+        el.resetBtn.setAttribute('title', el.resetBtn.disabled ? '当前已是默认设置（全部关闭）' : '全部恢复为默认（关闭）');
     }
 
     function render() {

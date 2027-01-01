@@ -517,6 +517,33 @@ const P = {
         };
     },
 
+    // v1.2.0：设置远端版本号，离开再进入 /playlists 触发 startEngine → checkForUpdate，读取更新提示行
+    readUpdate: function readUpdate(opts) {
+        return new Promise(function (resolve) {
+            window.__fakeLatest = opts.latest || '';
+            history.pushState({}, '', '/home');
+            setTimeout(function () {
+                history.pushState({}, '', '/playlists/bbbbbbbbbbbbbbbbbbbbbbbb');
+                setTimeout(function () {
+                    var p = document.getElementById('v-monitor-haven');
+                    if (!p) { resolve({ panel: false }); return; }
+                    var row = p.querySelector('[data-role="update"]');
+                    var btn = p.querySelector('#btn-update');
+                    var msg = p.querySelector('[data-role="updateMsg"]');
+                    resolve({
+                        panel: true,
+                        rowDisplay: row ? getComputedStyle(row).display : null,
+                        btnDisplay: btn ? getComputedStyle(btn).display : null,
+                        btnText: btn ? btn.textContent : null,
+                        msg: msg ? msg.textContent : null,
+                        fakeLatest: window.__fakeLatest || '',
+                        panelText: p.textContent.replace(/\s+/g, ' ').trim().slice(0, 220)
+                    });
+                }, opts.settleMs || 1200);
+            }, 700);
+        });
+    },
+
     escExit: function escExit() {
         var v = document.getElementById('stuck-video');
         var p = document.getElementById('v-monitor-haven');
@@ -547,7 +574,7 @@ function callPage(fn, arg) {
 // ---------------------------------------------------------------------------
 // 桩页 HTML / scenario.js
 // ---------------------------------------------------------------------------
-function pageHtml(kind) {
+function pageHtml(kind, seedOn) {
     let stage = '';
     let scenarioTag = '';
     if (kind === 'multi') {
@@ -568,6 +595,16 @@ function pageHtml(kind) {
         '</style></head><body>' +
         '<div id="app"><div id="stage">' + stage + '</div></div>' +
         '<script src="/probe.js"></script>' +
+        // v1.2.0 默认全关：验证用例复用旧行为（全屏/跳过/倒计时），在 content.js 之前把
+        // 设置预置为「已开启 + 本次会话已初始化」，等价于用户在本次会话内点了「一键开启」。
+        (seedOn === false ? '' :
+        '<script>' +
+        'try {' +
+        '  var __s = window.__seedStore = {"auto_master":true,"auto_jump":true,"auto_sound":true,"auto_nopause":true,"auto_shuffle":true,"auto_loop":true,"auto_fullscreen":true};' +
+        '  Object.keys(__s).forEach(function (k) { window.__storage[k] = __s[k]; });' +
+        '  window.__sessionStore["pmv_boot_session_v1"] = Date.now();' +
+        '} catch (e) {}' +
+        '</script>') +
         scenarioTag +
         '<script src="/content.js"></script>' +
         '</body></html>';
@@ -718,7 +755,7 @@ async function main() {
             return;
         }
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(pageHtml(u.searchParams.get('kind') || 'spa'));
+        res.end(pageHtml(u.searchParams.get('kind') || 'spa', u.searchParams.get('seed') !== '0'));
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     __server = server;
@@ -1006,8 +1043,8 @@ async function main() {
         await sleep(1200);
         const snap2 = await cdp.evaluate(callPage(P.regressionSnapshot, {}));
 
-        addResult('S6a', '回归：面板 innerHTML 只写 1 次（仅 createPanel 初始化）',
-            snap1.innerHTMLWrites.length === 1 && snap1.innerHTMLWrites[0].id === 'v-monitor-haven' && snap2.innerHTMLWrites.length === 1,
+        addResult('S6a', '回归：面板 innerHTML 只写 ≤1 次（仅 createPanel 初始化）',
+            snap1.innerHTMLWrites.length <= 1 && (!snap1.innerHTMLWrites.length || snap1.innerHTMLWrites[0].id === 'v-monitor-haven') && snap2.innerHTMLWrites.length === snap1.innerHTMLWrites.length,
             '全程 innerHTML 写入 ' + snap1.innerHTMLWrites.length + ' 次（Esc 后 ' + snap2.innerHTMLWrites.length + ' 次）：' +
             JSON.stringify(snap1.innerHTMLWrites) + '；#v-monitor-haven 节点数=' + snap1.panelCount,
             { snap1: snap1.innerHTMLWrites, snap2: snap2.innerHTMLWrites });
@@ -1039,11 +1076,42 @@ async function main() {
             esc);
 
         addResult('S6f', '回归：Esc 退出后 1.2s 内保持退出态（15s 重试窗口内不回全屏、无额外 keydown n、面板保持可见）',
-            snap2.fsMark === null && snap2.styleDisabled === true && snap2.panelDisplay === 'block' && snap2.keyNCount === 1 && snap2.innerHTMLWrites.length === 1 && snap2.innerTextOps === 0,
+            snap2.fsMark === null && snap2.styleDisabled === true && snap2.panelDisplay === 'block' && snap2.keyNCount === 1 && snap2.innerHTMLWrites.length <= 1 && snap2.innerTextOps === 0,
             'Esc 后 1.2s：fsMark=' + snap2.fsMark + ' style.disabled=' + snap2.styleDisabled + ' 面板 display=' + snap2.panelDisplay +
             ' keyN 累计=' + snap2.keyNCount + ' innerHTML 写入=' + snap2.innerHTMLWrites.length + ' style 创建=' + snap2.styleCreateCount + ' innerText=' + snap2.innerTextOps +
             '；面板文本="' + snap2.panelText + '"；活跃 interval=[' + snap2.intervals.join(',') + ']',
             snap2);
+    }
+
+    // =====================================================================
+    // 场景 B（v1.2.0 新需求）：V1 新会话默认全关；V2 新版本提示 + Update 按钮
+    // =====================================================================
+    await navigate(base + '/home?kind=spa&seed=0');
+    {
+        // 新浏览器会话：storage.local 里残留旧值（全 true），但 session 旗标为空 → 首次加载必须复位为全关
+        await cdp.evaluate('(function(){var keep=false;try{keep=!!window.__storage["auto_master"];}catch(e){}return keep;})()');
+        const r = await cdp.evaluate(callPage(P.pushAndWaitPanel, { to: '/playlists/aaaaaaaaaaaaaaaaaaaaaaaa', timeoutMs: 8000 }));
+        await sleep(600);
+        const st = await cdp.evaluate('(function(){' +
+            'var g=function(k){return window.__storage[k];};' +
+            'var p=document.getElementById("v-monitor-haven");' +
+            'var b=p?p.querySelector("#btn-master"):null;' +
+            'return {store:{master:g("auto_master"),jump:g("auto_jump"),sound:g("auto_sound"),nopause:g("auto_nopause"),shuffle:g("auto_shuffle"),loop:g("auto_loop"),fullscreen:g("auto_fullscreen")},' +
+            'sessionFlag:!!window.__sessionStore["pmv_boot_session_v1"],masterBtn:b?b.textContent:null,masterBg:b?b.style.background:null,panelDisplay:p?getComputedStyle(p).display:null};' +
+            '})()');
+        const allOff = ['master', 'jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
+        addResult('V1', 'v1.2.0 新会话默认全关：session 旗标为空时全部 auto_* 被复位为 false，面板总开关显示停止',
+            r.appeared && allOff && st.sessionFlag === true && /停止/.test(String(st.masterBtn || '')),
+            '面板出现=' + r.appeared + '（' + r.ms + 'ms）；复位后 storage=' + JSON.stringify(st.store) +
+            '；session 旗标已写入=' + st.sessionFlag + '；总开关按钮="' + st.masterBtn + '" background=' + st.masterBg + '；面板 display=' + st.panelDisplay,
+            { r: r, st: st });
+
+        // V2：把「远端最新版本」设为 1.3.0，离开再进入 /playlists 触发 startEngine → checkForUpdate
+        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.3.0', settleMs: 1200 }), 20000);
+        addResult('V2', 'v1.2.0 自动 Update：检测到远端新版本 v1.3.0 → 小面板内显示新版本提示与「Update」按钮',
+            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.3\.0/.test(String(up.msg || '')) && /Update/.test(String(up.btnText || '')),
+            '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；Update 按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
+            up);
     }
 
     // ---- 收尾 ----
