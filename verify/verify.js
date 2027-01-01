@@ -1380,7 +1380,10 @@ function checkFeatureTokens(nocomment) {
         ['aria-pressed', 'Shuffle/Loop 按钮状态判断'],
         ['volume', '音量锁定'],
         ['MutationObserver', 'DOM 变化监听'],
-        ['auto-fullscreen-style', '虚拟全屏样式节点']
+        ['auto-fullscreen-style', '虚拟全屏样式节点'],
+        ['storage.session', 'v1.2 新会话默认全关复位（storage.session 旗标）'],
+        ['api.github.com', 'v1.2 版本检测接口（GitHub Release latest）'],
+        ['btn-update', 'v1.2 面板内 Update 按钮']
     ];
     const missing = tokens.filter(([t]) => !nocomment.includes(t)).map(([, d]) => d);
     if (!missing.length) add('F1', '关键功能标记保留（启发式）', PASS, tokens.map(([, d]) => d).join('、'));
