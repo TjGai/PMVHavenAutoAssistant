@@ -1,13 +1,13 @@
 ================================================================
  PMV Haven Auto Assistant — 静态验证报告
 ================================================================
-生成时间 : 2027-01-01T02:44:01.665Z
+生成时间 : 2027-01-01T02:59:56.503Z
 目标目录 : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant
 Node     : v22.23.4
 文件指纹 :
-  manifest.json  sha256:d3a31d73183c1049…    1678 B  2027-01-01T02:42:21.607Z
-  content.js     sha256:41667a543b51d8e9…   52693 B  2027-01-01T02:43:35.551Z
-  background.js  sha256:4f01575cd4f2b005…    6248 B  2027-01-01T02:40:11.699Z
+  manifest.json  sha256:d3a31d73183c1049…    1678 B  2024-01-01T00:00:00.000Z
+  content.js     sha256:41667a543b51d8e9…   52693 B  2024-01-01T00:00:00.000Z
+  background.js  sha256:4f01575cd4f2b005…    6248 B  2024-01-01T00:00:00.000Z
   popup.js       sha256:ffa92d847a00f59b…   16772 B  2024-01-01T00:00:00.000Z
   popup.html     sha256:023cf50a55d0a962…    3126 B  2024-01-01T00:00:00.000Z
   popup.css      sha256:dbc4b6ffa78a8d41…   10634 B  2024-01-01T00:00:00.000Z

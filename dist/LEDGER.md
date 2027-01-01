@@ -10,7 +10,7 @@
 - 文件数: 9
 - 备注: 默认每次新浏览器会话全关（storage.session 复位）；每次使用检测 GitHub Release 新版本，页面小面板提示并可直接点 Update 下载 crx；面板骨架改 DOM API 构建
 
-## 1.3.0 — 2027-01-01 10:52
+## 1.3.0 — 2027-01-01 11:00
 - 版本: 1.3.0
 - 扩展ID: ehfaifmphgidjffemdoofienffiglepa
 - zip: PMVHavenAutoAssistant-v1.3.0.zip  (31438 B)  sha256 721492f0ff3281f8946d5a018802eee97e9d7e2725b7fb8ce3327a7f319f51ab

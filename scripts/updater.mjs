@@ -27,7 +27,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -139,11 +139,12 @@ async function download(url, dest) {
     return buf.length;
 }
 
-function applyRelease(extDir, stagingDir, version) {
+function applyRelease(extDir, stagingDir, version, prevFiles) {
     // stagingDir 里是解压后的插件内容根（manifest.json 直接位于此目录）
     const newFiles = listFiles(stagingDir);
     const state = readState();
-    const oldFiles = Array.isArray(state.files) ? state.files : [];
+    // 优先用 state 记录的上一版文件清单；没有则用调用方扫描到的「替换前」清单
+    const oldFiles = Array.isArray(state.files) && state.files.length ? state.files : (prevFiles || []);
     // 逐个文件原子替换：先写同目录 .tmp 再 rename，避免 Chrome/SA 读到半截文件
     for (const rel of newFiles) {
         const src = path.join(stagingDir, rel);
@@ -216,7 +217,9 @@ async function checkOnce(extDir) {
             if (!fs.existsSync(path.join(contentDir, 'manifest.json'))) throw new Error('zip 内未找到 manifest.json');
             const newVer = diskVersion(contentDir);
             if (newVer !== tag) throw new Error(`包内版本 ${newVer} 与 Release tag ${tag} 不一致`);
-            applyRelease(extDir, contentDir, tag);
+            let prevFiles = [];
+            try { prevFiles = listFiles(extDir); } catch (e) { prevFiles = []; }
+            applyRelease(extDir, contentDir, tag, prevFiles);
             return readState();
         } finally {
             try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
@@ -282,7 +285,33 @@ function startServer(extDir) {
 // ---------- LaunchAgent 管理 ----------
 function xmlEscape(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-function installAgent(extDir) {
+// 直接拉起一个脱离终端的后台守护进程（LaunchAgent 不可用时的兜底）
+function startDetached(extDir) {
+    const nodeBin = process.execPath;
+    const script = path.join(ROOT, 'scripts', 'updater.mjs');
+    const child = spawn(nodeBin, [script, '--ext-dir', extDir, '--port', String(PORT)], {
+        detached: true,
+        stdio: 'ignore',
+        cwd: ROOT
+    });
+    child.unref();
+    try { fs.writeFileSync(path.join(STATE_DIR, 'daemon.pid'), String(child.pid)); } catch (e) { /* ignore */ }
+    return child.pid;
+}
+
+async function waitHealthy(ms) {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+        try {
+            const r = await fetch(`http://127.0.0.1:${PORT}/health`, { cache: 'no-store' });
+            if (r.ok) return true;
+        } catch (e) { /* 还没起来 */ }
+        await new Promise(res => setTimeout(res, 250));
+    }
+    return false;
+}
+
+async function installAgent(extDir) {
     const nodeBin = fs.existsSync('/opt/homebrew/bin/node') ? '/opt/homebrew/bin/node'
         : fs.existsSync('/usr/local/bin/node') ? '/usr/local/bin/node'
             : process.execPath;
@@ -315,24 +344,44 @@ function installAgent(extDir) {
     fs.writeFileSync(AGENT_PLIST, plist);
     const uid = process.getuid();
     try { execFileSync('launchctl', ['bootout', `gui/${uid}/${AGENT_LABEL}`], { stdio: 'ignore' }); } catch (e) { /* 未加载过 */ }
-    execFileSync('launchctl', ['bootstrap', `gui/${uid}`, AGENT_PLIST], { stdio: 'inherit' });
-    console.log('已安装并启动 LaunchAgent: ' + AGENT_PLIST);
+    let agentOk = false;
+    try {
+        execFileSync('launchctl', ['bootstrap', `gui/${uid}`, AGENT_PLIST], { stdio: 'pipe' });
+        agentOk = true;
+    } catch (e) {
+        const err = String((e.stderr && e.stderr.toString()) || (e && e.message) || '').trim().split('\n')[0];
+        console.log('· LaunchAgent 注册失败（' + err + '），改用后台常驻进程方式');
+    }
+    // 已在跑就不重复拉
+    let alive = false;
+    try {
+        const r = await fetch(`http://127.0.0.1:${PORT}/health`, { cache: 'no-store' });
+        alive = r.ok;
+    } catch (e) { /* 未运行 */ }
+    if (!alive) {
+        try { startDetached(extDir); } catch (e) { console.log('· 后台进程启动失败: ' + (e && e.message || e)); }
+    }
+    const ok = await waitHealthy(4000);
+    console.log((ok ? '✔ 更新守护进程已启动' : '✗ 更新守护进程未能启动（可手动运行 node scripts/updater.mjs 查看原因）'));
+    console.log('  配置文件: ' + AGENT_PLIST + (agentOk ? '（已由 launchctl 接管，开机自启）' : '（未被 launchctl 接管，重启电脑后需重新执行一次）'));
     console.log('  node    : ' + nodeBin);
     console.log('  ext-dir : ' + extDir);
     console.log('  port    : ' + PORT);
+    if (!ok) process.exitCode = 1;
 }
 
 function uninstallAgent() {
     const uid = process.getuid();
     try { execFileSync('launchctl', ['bootout', `gui/${uid}/${AGENT_LABEL}`], { stdio: 'ignore' }); } catch (e) { /* ignore */ }
     try { fs.unlinkSync(AGENT_PLIST); console.log('已卸载 LaunchAgent'); } catch (e) { console.log('LaunchAgent 不存在'); }
+    try { if (fs.existsSync(path.join(STATE_DIR, 'daemon.pid'))) { const pid = Number(fs.readFileSync(path.join(STATE_DIR, 'daemon.pid'), 'utf8')); if (pid > 0) process.kill(pid); fs.unlinkSync(path.join(STATE_DIR, 'daemon.pid')); console.log('已停止后台守护进程 pid=' + pid); } } catch (e) { /* ignore */ }
 }
 
 // ---------- 入口 ----------
 async function main() {
     if (has('uninstall-agent')) { uninstallAgent(); return; }
     const extDir = resolveExtDir();
-    if (has('install-agent')) { installAgent(extDir); return; }
+    if (has('install-agent')) { await installAgent(extDir); return; }
     if (has('status')) {
         try {
             const r = await fetch(`http://127.0.0.1:${PORT}/status`, { cache: 'no-store' });
