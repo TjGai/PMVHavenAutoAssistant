@@ -49,3 +49,11 @@
 - crx: PMVHavenAutoAssistant-v1.4.1.crx  (38550 B)  sha256 e0d2b348a25ba9b70866c4e2a58175b7a25f5e40eaa3d556ec7aed7713fc2be5
 - 文件数: 10
 - 备注: v1.4.1：更新检测交互按用户口径调整（逻辑不变）—— 每 5 分钟检测一次新版本；检测到有更新时仅在面板更新行显示「🆕 发现新版本 vX（当前 vY）」+「⬇ 立即更新」按钮（更新按钮由「⚡ 自动更新」改名，是否更新由用户自己点）；断网/检测失败不再显示失败提示，按「✅ 已是最新版本」正常显示；不弹通知提示（面板通知条只在点击「立即更新」后的进行中/完成时出现）；弹窗同步同口径（离线显示已是最新、按钮叫「立即更新」）。
+
+## 1.5.0 — 2027-01-01 12:50
+- 版本: 1.5.0
+- 扩展ID: ehfaifmphgidjffemdoofienffiglepa
+- zip: PMVHavenAutoAssistant-v1.5.0.zip  (41582 B)  sha256 df30fb4b03969b275aeea74f08ae21c9aae14159da058ad3f235172652555cde
+- crx: PMVHavenAutoAssistant-v1.5.0.crx  (42153 B)  sha256 53f712c8ce438d44ec1ebf896f579d26cfb87c3b4d095e6bb487217b2399f6cc
+- 文件数: 10
+- 备注: v1.5.0

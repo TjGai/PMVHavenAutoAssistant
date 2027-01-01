@@ -10,6 +10,8 @@
  *   3) 新版本首次启动：自动刷新已打开的 pmvhaven 标签页，让新的 content script 接管。
  *   4) 面板 Update 按钮 → sendMessage({type:'pmv_update_apply'}) → 守护进程立即检查并应用。
  *   5) 守护进程不存在时静默降级（面板的查询/手动下载逻辑保持原样）。
+ *   6) v1.5.0：面板/弹窗直接轮询守护进程 /progress 显示 0→100% 进度条；
+ *      扩展重载后调 /ack-reload 清掉 pendingReload 标记。
  * ========================================================================= */
 (function () {
     'use strict';
@@ -99,6 +101,7 @@
     function applyNow() {
         // v1.4.0：/check 会下载 + 解压 + 替换文件，超时放宽到 20s；且响应必须带回 updated/pendingReload
         //（此前漏传导致面板/弹窗把「已应用」误判成「没取到新版本」）
+        // v1.5.0：/check 期间面板/弹窗会轮询 /progress 显示进度条（0→100%）；完成后自动重载扩展
         return daemonGet('/check', 20000).then(function (res) {
             if (!res) return { ok: false, reason: 'daemon-down' };
             if (res.updated || res.pendingReload) {
@@ -110,10 +113,17 @@
         }).catch(function () { return { ok: false, reason: 'daemon-error' }; });
     }
 
+    // v1.5.0：通知守护进程「扩展已重载完成」→ 清除 pendingReload 标记
+    //（否则守护进程会一直认为有新版本待重载；面板重开后也能重新显示「已是最新版本」）
+    function ackReload() {
+        return daemonGet('/ack-reload', 2500).then(function (r) { return !!(r && r.ok); }).catch(function () { return false; });
+    }
+
     try {
         chrome.runtime.onInstalled.addListener(function () {
             ensureAlarm();
             refreshSiteTabsIfUpgraded();
+            ackReload(); // v1.5.0：扩展重载完成 → 清掉守护进程的 pendingReload
             tryApply();
         });
         chrome.runtime.onStartup.addListener(function () { ensureAlarm(); });
@@ -130,5 +140,6 @@
     // 每次 SW 唤醒（安装/启动/alarm/消息）都跑一遍轻量检查
     ensureAlarm();
     refreshSiteTabsIfUpgraded();
+    ackReload();
     tryApply();
 })();

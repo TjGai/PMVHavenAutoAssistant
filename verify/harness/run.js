@@ -545,19 +545,45 @@ const P = {
     },
 
     // v1.4.1：点击面板「⬇ 立即更新」按钮 → 应向后台发送 pmv_update_apply 并显示成功提示
+    // v1.5.0：同时采样进度条（__fakeProgress 由 opts.progress 控制）
     clickUpdate: function clickUpdate(opts) {
         return new Promise(function (resolve) {
             var btn = document.getElementById('btn-update');
             if (!btn) { resolve({ btn: false }); return; }
+            window.__fakeProgress = opts.progress || null;
+            window.__progressCalls = 0;
+            var samples = [];
+            var iv = setInterval(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var bar = p ? p.querySelector('[data-role="updateBarFill"]') : null;
+                var prog = p ? p.querySelector('[data-role="updateProgress"]') : null;
+                var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
+                samples.push({
+                    w: bar ? bar.style.width : '',
+                    barDisplay: prog ? getComputedStyle(prog).display : '',
+                    msg: msg ? msg.textContent : ''
+                });
+            }, 100);
             btn.click();
             setTimeout(function () {
+                clearInterval(iv);
                 var p = document.getElementById('v-monitor-haven');
                 var notify = p ? p.querySelector('[data-role="notify"]') : null;
+                var bar = p ? p.querySelector('[data-role="updateBarFill"]') : null;
+                var prog = p ? p.querySelector('[data-role="updateProgress"]') : null;
+                var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
+                var ub = p ? p.querySelector('#btn-update') : null;
                 resolve({
                     btn: true,
                     sent: (window.__sentMessages || []).slice(),
                     notifyDisplay: notify ? getComputedStyle(notify).display : null,
-                    notifyText: notify ? notify.textContent : ''
+                    notifyText: notify ? notify.textContent : '',
+                    barWidth: bar ? bar.style.width : '',
+                    barDisplay: prog ? getComputedStyle(prog).display : null,
+                    msg: msg ? msg.textContent : '',
+                    updateBtnDisplay: ub ? getComputedStyle(ub).display : null,
+                    progressCalls: window.__progressCalls || 0,
+                    samples: samples
                 });
             }, opts.settleMs || 600);
         });
@@ -1156,37 +1182,49 @@ async function main() {
             { r: r, st: st });
 
         // V2：把「远端最新版本」设为 1.5.0（高于当前 1.4.1），离开再进入 /playlists 触发 startEngine → checkForUpdate
-        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.5.0', settleMs: 1200 }), 20000);
-        addResult('V2', 'v1.4.1 更新检测：检测到远端新版本 v1.5.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
-            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /发现新版本/.test(String(up.msg || '')) && /1\.5\.0/.test(String(up.msg || '')) && /立即更新/.test(String(up.btnText || '')),
+        const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.6.0', settleMs: 1200 }), 20000);
+        addResult('V2', 'v1.5.0 更新检测：检测到远端新版本 v1.6.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
+            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /发现新版本/.test(String(up.msg || '')) && /1\.6\.0/.test(String(up.msg || '')) && /立即更新/.test(String(up.btnText || '')),
             '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；立即更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
 
-        // V3（v1.4.1）：点击「⬇ 立即更新」→ 向后台 SW 发送 pmv_update_apply，回复 ok/updated 时显示成功提示
-        const cu = await cdp.evaluate(callPage(P.clickUpdate, { settleMs: 600 }), 10000);
+        // V3（v1.5.0）：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 进度条 0→100%（下载/校验/解压/替换/完成）
+        //   这里 __fakeProgress 让 /progress 返回「下载 40%」→ 多次轮询 → 结束后 sendMessage 回复 updated → 面板置 100% 完成态
+        const cu = await cdp.evaluate(callPage(P.clickUpdate, {
+            settleMs: 900,
+            progress: [
+                { phase: 'downloading', percent: 40, latest: '1.6.0', version: '1.5.0', error: '' },
+                { phase: 'downloading', percent: 80, latest: '1.6.0', version: '1.5.0', error: '' },
+                { phase: 'verifying', percent: 82, latest: '1.6.0', version: '1.5.0', error: '' },
+                { phase: 'done', percent: 100, latest: '1.6.0', version: '1.6.0', error: '' }
+            ]
+        }), 10000);
         const sentApply = (cu.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
-        addResult('V3', 'v1.4.1 全自动更新：点击「⬇ 立即更新」→ 发送 pmv_update_apply 到后台 SW → 面板提示更新已应用/即将自动重载',
-            cu.btn === true && sentApply && /更新已应用/.test(String(cu.notifyText || '')),
-            '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；通知 display="' + cu.notifyDisplay + '" 文案="' + cu.notifyText + '"',
+        const sawProgress = (cu.samples || []).some(function (s) { return /%/.test(String(s.msg || '')) || /%/.test(String(s.w || '')); });
+        const barShown = cu.barDisplay !== 'none' || (cu.samples || []).some(function (s) { return s.barDisplay !== 'none'; });
+        addResult('V3', 'v1.5.0 全自动更新 + 进度条：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 面板出现进度条（轮询 /progress 显示百分比）→ 完成后 100% 并提示已应用',
+            cu.btn === true && sentApply && sawProgress && barShown && (cu.progressCalls || 0) > 0 && /100%/.test(String(cu.barWidth || '')) && /更新完成|更新已应用/.test(String(cu.msg || '') + String(cu.notifyText || '')),
+            '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；进度轮询次数=' + cu.progressCalls +
+            '；进度条 display="' + cu.barDisplay + '" 最终宽度="' + cu.barWidth + '"；提示="' + cu.msg + '"；通知="' + cu.notifyText + '"；采样=' + JSON.stringify((cu.samples || []).slice(0, 6)),
             cu);
 
         // V4（v1.4.1）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⬇ 立即更新」
-        const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.1', settleMs: 900 }), 10000);
-        addResult('V4', 'v1.4.1 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.5.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
-            mc.btn === true && mc.rowDisplay !== 'none' && /发现新版本/.test(String(mc.msg || '')) && /1\.5\.1/.test(String(mc.msg || '')) && /立即更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
+        const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.6.1', settleMs: 900 }), 10000);
+        addResult('V4', 'v1.5.0 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.6.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
+            mc.btn === true && mc.rowDisplay !== 'none' && /发现新版本/.test(String(mc.msg || '')) && /1\.6\.1/.test(String(mc.msg || '')) && /立即更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
             '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；立即更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
             mc);
 
         // V5（v1.4.1）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.4.1」，不出现立即更新按钮
-        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.4.1', settleMs: 900 }), 10000);
-        addResult('V5', 'v1.4.1 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
+        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.0', settleMs: 900 }), 10000);
+        addResult('V5', 'v1.5.0 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
             mc2.btn === true && /已是最新版本/.test(String(mc2.msg || '')) && mc2.updateBtnDisplay === 'none',
             '提示="' + mc2.msg + '"；立即更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
             mc2);
 
         // V6（v1.4.1）：断网/检测失败 → 按用户口径显示「✅ 已是最新版本」，不显示失败提示
         const mc3 = await cdp.evaluate(callPage(P.clickCheck, { latest: '', settleMs: 900 }), 10000);
-        addResult('V6', 'v1.4.1 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
+        addResult('V6', 'v1.5.0 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
             mc3.btn === true && /已是最新版本/.test(String(mc3.msg || '')) && !/失败/.test(String(mc3.msg || '')) && mc3.updateBtnDisplay === 'none',
             '提示="' + mc3.msg + '"；立即更新按钮 display="' + mc3.updateBtnDisplay + '"；通知="' + mc3.notifyText + '"',
             mc3);

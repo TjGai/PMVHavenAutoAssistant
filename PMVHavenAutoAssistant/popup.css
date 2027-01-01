@@ -357,7 +357,7 @@ body { overflow-x: hidden; }
     outline-offset: 1px;
 }
 
-/* ---------- 版本更新（v1.4.1） ---------- */
+/* ---------- 版本更新（v1.4.1；v1.5.0 加进度条） ---------- */
 .update {
     display: flex;
     flex-direction: column;
@@ -411,6 +411,29 @@ body { overflow-x: hidden; }
     outline: 2px solid var(--blue-hi);
     outline-offset: 2px;
 }
+
+/* v1.5.0：更新进度条（0→100%） */
+.update-progress {
+    width: 100%;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--line);
+    overflow: hidden;
+    display: none;
+}
+
+.update-progress.on { display: block; }
+
+.update-progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 4px;
+    background: linear-gradient(90deg, #3b82f6, #10b981);
+    transition: width 0.25s ease, background 0.2s ease;
+}
+
+.update-progress-fill.done { background: #10b981; }
+.update-progress-fill.error { background: #ef4444; }
 
 /* ---------- 底部 ---------- */
 .foot {

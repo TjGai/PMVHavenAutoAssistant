@@ -45,7 +45,7 @@
         runtime: {
             lastError: undefined,
             id: 'pmv-harness',
-            getManifest: function () { return { version: '1.4.1' }; },
+            getManifest: function () { return { version: '1.5.0' }; },
             // v1.3.0：模拟「面板 → 后台 SW」的自动更新消息；__fakeUpdateReply 可控制回复
             sendMessage: function (msg, cb) {
                 window.__sentMessages.push(msg);
@@ -55,7 +55,7 @@
         }
     };
     window.__sentMessages = [];
-    window.__fakeUpdateReply = { ok: true, version: '1.5.1', latest: '1.5.1', updated: true };
+    window.__fakeUpdateReply = { ok: true, version: '1.6.0', latest: '1.6.0', updated: true };
 
     // v1.2.0：模拟 chrome.storage.session（随浏览器会话存在；默认「新会话」= 空）
     // 也 mock 掉外部网络请求，避免 content.js 的 GitHub 版本检测在验证环境里访问外网。
@@ -74,9 +74,27 @@
     };
     // fetch mock：默认返回「非 ok」（不触网）；window.__fakeLatest 可控制版本检测返回值
     window.__fakeLatest = '';
+    // v1.5.0：模拟本地守护进程 /progress（进度条轮询）；__fakeProgress 可控制返回内容
+    // __fakeProgressSeq 为数组时按次递增返回（模拟 0→40→80→100 的阶段推进）
+    window.__fakeProgress = null;
+    window.__progressCalls = 0;
     window.fetch = function (url) {
+        var u = String(url);
+        if (u.indexOf('127.0.0.1:47613/progress') >= 0) {
+            window.__progressCalls++;
+            var fp = window.__fakeProgress;
+            if (Array.isArray(fp)) {
+                var idx = Math.min(window.__progressCalls - 1, fp.length - 1);
+                fp = fp[idx];
+            }
+            if (fp) {
+                var p = fp;
+                return Promise.resolve({ ok: true, json: function () { return Promise.resolve(p); } });
+            }
+            return Promise.resolve({ ok: false, json: function () { return Promise.resolve(null); } });
+        }
         var tag = (window.__fakeLatest || '').trim();
-        if (String(url).indexOf('api.github.com') >= 0 && tag) {
+        if (u.indexOf('api.github.com') >= 0 && tag) {
             return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ tag_name: tag }); } });
         }
         return Promise.resolve({ ok: false, json: function () { return Promise.resolve(null); } });

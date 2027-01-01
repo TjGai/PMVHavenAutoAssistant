@@ -15,9 +15,11 @@
  *   node scripts/updater.mjs --status                # 查询正在运行的守护进程
  *
  * 接口（仅监听 127.0.0.1）:
- *   GET /status  -> { ok, version, pendingReload, latest, lastCheck, extDir }
- *   GET /check   -> 立即检查/应用一次
- *   GET /health  -> { ok: true }
+ *   GET /status   -> { ok, version, pendingReload, latest, lastCheck, extDir }
+ *   GET /progress -> { ok, phase, percent, version, latest, updated, pendingReload, error }
+ *                    phase: idle | checking | downloading | verifying | extracting | applying | done | uptodate | error
+ *   GET /check    -> 立即检查/应用一次（返回最终状态）
+ *   GET /health   -> { ok: true }
  *
  * 状态与日志: ~/.pmvhaven-updater/  （state.json / updater.log）
  * LaunchAgent: ~/Library/LaunchAgents/com.pmvhaven.updater.plist
@@ -130,13 +132,39 @@ function listFiles(dir, base = dir, out = []) {
     return out;
 }
 
-async function download(url, dest) {
+async function download(url, dest, onProgress) {
     const r = await fetch(url, { headers: { 'User-Agent': 'PMVHaven-Updater' } });
     if (!r.ok) throw new Error('下载失败 HTTP ' + r.status + ' ' + url);
-    const buf = Buffer.from(await r.arrayBuffer());
+    const total = Number(r.headers.get('content-length') || 0);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, buf);
-    return buf.length;
+    const out = fs.createWriteStream(dest);
+    let got = 0;
+    const report = () => {
+        if (typeof onProgress !== 'function') return;
+        onProgress(got, total);
+    };
+    try {
+        if (r.body && typeof r.body.getReader === 'function') {
+            const reader = r.body.getReader();
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                got += value.byteLength;
+                if (!out.write(Buffer.from(value))) await new Promise((res) => out.once('drain', res));
+                report();
+            }
+        } else {
+            const buf = Buffer.from(await r.arrayBuffer());
+            got = buf.length;
+            out.write(buf);
+        }
+        await new Promise((res, rej) => out.end(() => res()));
+        report();
+        return got;
+    } catch (e) {
+        try { out.destroy(); } catch (e2) { /* ignore */ }
+        throw e;
+    }
 }
 
 function applyRelease(extDir, stagingDir, version, prevFiles) {
@@ -172,24 +200,80 @@ function applyRelease(extDir, stagingDir, version, prevFiles) {
     return next;
 }
 
+// ---------- 更新进度（供面板/弹窗进度条轮询） ----------
+const progress = {
+    active: false,
+    phase: 'idle',      // idle | checking | downloading | verifying | extracting | applying | done | uptodate | error
+    percent: 0,
+    version: '',
+    latest: '',
+    error: '',
+    startedAt: 0,
+    finishedAt: 0
+};
+function setProgress(phase, percent, extra) {
+    progress.phase = phase;
+    if (typeof percent === 'number') progress.percent = Math.max(0, Math.min(100, Math.round(percent)));
+    if (extra && typeof extra === 'object') {
+        for (const k of Object.keys(extra)) progress[k] = extra[k];
+    }
+    if (phase === 'done' || phase === 'uptodate' || phase === 'error') {
+        progress.active = false;
+        progress.finishedAt = Date.now();
+    }
+}
+function progressView() {
+    const st = readState();
+    return {
+        ok: true,
+        phase: progress.phase,
+        percent: progress.percent,
+        active: progress.active,
+        version: st.version || '',
+        latest: progress.latest || st.latest || '',
+        updated: progress.phase === 'done',
+        pendingReload: !!st.pendingReload,
+        error: progress.error || ''
+    };
+}
+
 let checking = false;
+let checkPromise = null;
 async function checkOnce(extDir) {
-    if (checking) return readState();
+    // 并发互斥：已有检查在跑时等待它结束并返回最终 state（不能直接 return readState()，
+    // 否则 /check 会拿到下载前的中间态 updated:false）
+    if (checking && checkPromise) return checkPromise;
     checking = true;
+    checkPromise = doCheck(extDir);
+    try {
+        return await checkPromise;
+    } finally {
+        checking = false;
+        checkPromise = null;
+    }
+}
+async function doCheck(extDir) {
+    progress.active = true;
+    progress.error = '';
+    progress.startedAt = Date.now();
+    progress.finishedAt = 0;
+    setProgress('checking', 0, { latest: '', version: '' });
     const state0 = readState();
     try {
         const local = diskVersion(extDir);
+        progress.version = local;
         const r = await fetch(API_LATEST, { headers: { 'User-Agent': 'PMVHaven-Updater', 'Accept': 'application/vnd.github+json' }, cache: 'no-store' });
         if (!r.ok) throw new Error('GitHub API HTTP ' + r.status);
         const rel = await r.json();
         const tag = String(rel.tag_name || '').replace(/^v/i, '');
         if (!tag) throw new Error('Release 无 tag_name');
+        progress.latest = tag;
         writeState(Object.assign({}, readState(), { extDir: extDir, latest: tag, lastCheck: new Date().toISOString() }));
         if (!isNewer(tag, local)) {
-            // 已是最新：若磁盘版本与之前 pending 记录一致，则清掉 pending
-            const st = readState();
-            if (st.pendingReload && st.version === local) { st.pendingReload = false; writeState(st); }
+            // 已是最新：pendingReload 保留（它标记「文件已替换、等待扩展重载」，只有扩展重载后由
+            // background.js 写 pmv_applied_version 才清掉，不能在这里清，否则 /check 会误报 updated:false）
             log(`已是最新：磁盘 ${local}，远端 ${tag}`);
+            setProgress('uptodate', 100, { version: local, latest: tag });
             return readState();
         }
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
@@ -198,13 +282,19 @@ async function checkOnce(extDir) {
         const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pmv-updater-'));
         try {
             const zipPath = path.join(tmpRoot, 'pkg.zip');
-            const sz = await download(zipAsset.browser_download_url, zipPath);
+            setProgress('downloading', 0, { version: local, latest: tag });
+            const sz = await download(zipAsset.browser_download_url, zipPath, (got, total) => {
+                const pct = total > 0 ? Math.min(80, Math.round((got / total) * 80)) : 40;
+                setProgress('downloading', pct);
+            });
             log(`下载 ${zipAsset.name} (${sz} B)`);
+            setProgress('verifying', 82);
             if (zipAsset.digest && /^sha256:/i.test(zipAsset.digest)) {
                 const want = zipAsset.digest.split(':')[1].toLowerCase();
                 const got = crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
                 if (want !== got) throw new Error('zip sha256 校验失败: 期望 ' + want + ' 实际 ' + got);
             }
+            setProgress('extracting', 86);
             const rawDir = path.join(tmpRoot, 'raw');
             fs.mkdirSync(rawDir, { recursive: true });
             execFileSync('/usr/bin/unzip', ['-q', '-o', zipPath, '-d', rawDir]);
@@ -219,16 +309,21 @@ async function checkOnce(extDir) {
             if (newVer !== tag) throw new Error(`包内版本 ${newVer} 与 Release tag ${tag} 不一致`);
             let prevFiles = [];
             try { prevFiles = listFiles(extDir); } catch (e) { prevFiles = []; }
+            setProgress('applying', 92);
             applyRelease(extDir, contentDir, tag, prevFiles);
+            setProgress('done', 100, { version: tag, latest: tag });
             return readState();
         } finally {
             try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
         }
     } catch (e) {
-        log('检查失败: ' + (e && e.message ? e.message : String(e)));
+        const msg = (e && e.message ? e.message : String(e));
+        log('检查失败: ' + msg);
+        progress.error = msg;
+        setProgress('error', 100);
         return readState();
     } finally {
-        checking = false;
+        if (progress.phase !== 'done') progress.active = false;
     }
 }
 
@@ -247,6 +342,10 @@ function startServer(extDir) {
         };
         try {
             if (u.pathname === '/health') { send(200, { ok: true }); return; }
+            if (u.pathname === '/progress') {
+                send(200, progressView());
+                return;
+            }
             if (u.pathname === '/status') {
                 const st = readState();
                 const ver = diskVersion(extDir) || st.version || '';
@@ -260,15 +359,27 @@ function startServer(extDir) {
                 });
                 return;
             }
+            if (u.pathname === '/ack-reload') {
+                const st0 = readState();
+                if (st0.pendingReload) {
+                    st0.pendingReload = false;
+                    writeState(st0);
+                    log('扩展已重载，清除 pendingReload');
+                }
+                send(200, { ok: true });
+                return;
+            }
             if (u.pathname === '/check') {
-                const st = await checkOnce(extDir);
+                await checkOnce(extDir);
+                const st = readState();
                 const ver = diskVersion(extDir) || st.version || '';
+                const updated = !!st.pendingReload && st.version === ver;
                 send(200, {
                     ok: true,
                     version: ver,
                     latest: st.latest || '',
-                    updated: !!st.pendingReload && st.version === ver,
-                    pendingReload: !!st.pendingReload && st.version === ver
+                    updated: updated,
+                    pendingReload: updated
                 });
                 return;
             }
@@ -400,6 +511,19 @@ async function main() {
     }
     // 常驻模式
     const intervalMin = Math.max(1, Number(arg('interval', process.env.PMV_UPDATER_INTERVAL_MIN || 15)));
+    // 上次进程已经替换完文件（pendingReload 且磁盘版本一致）→ 进度直接置为 100%，面板刷新/重开时能读到「已完成」
+    {
+        const st0 = readState();
+        const dv0 = diskVersion(extDir);
+        if (st0.pendingReload && dv0 && st0.version === dv0) {
+            progress.phase = 'done';
+            progress.percent = 100;
+            progress.version = dv0;
+            progress.latest = st0.latest || dv0;
+            progress.active = false;
+            progress.finishedAt = Date.now();
+        }
+    }
     startServer(extDir);
     checkOnce(extDir); // 启动即查一次
     setInterval(() => { checkOnce(extDir); }, intervalMin * 60000);
