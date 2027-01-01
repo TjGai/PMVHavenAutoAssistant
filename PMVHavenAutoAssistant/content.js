@@ -89,7 +89,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.3.1';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.3.2';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -808,6 +808,7 @@
     let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading, checking, manual }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
+    let updateReqSeq = 0;      // v1.3.2：手动检查可作废 in-flight 的自动检测，保证「点一下必定有反馈」
 
     function currentVersion() {
         try {
@@ -833,22 +834,26 @@
 
     function checkForUpdate(force, manual) {
         const now = Date.now();
-        if (updateCheckInFlight) return;
+        // v1.3.2：自动检测仍互斥；手动点击不受 in-flight 阻塞（作废旧请求，重新发起），保证点了必有反馈
+        if (!manual && updateCheckInFlight) return;
         // 每次使用（引擎启动时传 force=true）都要检测一次；周期复查（heartbeat 内）按 5 分钟节流
         if (!force && !manual && updateInfo && now - lastUpdateCheckAt < config.updateCheckInterval) return;
         updateCheckInFlight = true;
         lastUpdateCheckAt = now;
         const current = currentVersion();
         const isManual = !!manual;
+        const seq = ++updateReqSeq;
         if (isManual) {
             if (!updateInfo) updateInfo = { checked: false, hasUpdate: false, latest: current, current: current, url: '', downloading: false };
             updateInfo.checking = true;
             refreshUI();
         }
         let finished = false;
+        let timeoutId = 0;
         const finish = function (latest, hasUpdate, failed) {
-            if (finished) return;
+            if (finished || seq !== updateReqSeq) return; // 已被更新的请求取代
             finished = true;
+            if (timeoutId) { clearTimeout(timeoutId); timeoutId = 0; }
             updateCheckInFlight = false;
             updateInfo = {
                 checked: true,
@@ -878,13 +883,13 @@
                 })
                 .catch(function () { finish('', false, true); });
         } catch (err) { finish('', false, true); }
-        // 兜底：网络挂起时 8s 后结束，避免一直卡在 in-flight
-        setTimeout(function () { finish(updateInfo ? updateInfo.latest : '', !!(updateInfo && updateInfo.hasUpdate), false); }, 8000);
+        // 兜底：网络挂起时 8s 超时按失败结束（v1.3.2：不再拿旧结果冒充最新），避免一直卡在 in-flight
+        timeoutId = setTimeout(function () { finish('', false, true); }, 8000);
     }
 
-    // v1.3.1：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流限制）
+    // v1.3.2：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流与 in-flight 阻塞）
+    // 有新版本 → 面板出现「⚡ 自动更新」按钮，再点一下即走完全自动更新。
     function manualCheckForUpdate() {
-        if (updateCheckInFlight) return;
         showPanelNotification('正在检查最新版本…', 'info');
         checkForUpdate(true, true);
         refreshUI();

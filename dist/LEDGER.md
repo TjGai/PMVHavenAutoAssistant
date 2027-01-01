@@ -25,3 +25,11 @@
 - crx: PMVHavenAutoAssistant-v1.3.1.crx  (35031 B)  sha256 e93b935d5955610e1cc6bb47c76df9c097a453f4aaeaca9e72a4d115fd65f245
 - 文件数: 10
 - 备注: v1.3.1：移除总开关（面板/popup 彻底去掉 master，仅留 6 个子功能，旧 auto_master 键忽略）；修复全屏↔退出来回跳转（原生 fullscreenchange/pointerlock/visibility 退出信号并入 15s 重试窗口 + 1s 重试节流 + rAF 补标记 + 只退一次原生全屏）；更新检测改每 5 分钟一次并新增「🔄 检查更新」手动拉取（有新版本即出现「⚡ 自动更新」）；弹窗版本号动态读 manifest（1.3.1）
+
+## 1.3.2 — 2027-01-01 11:52
+- 版本: 1.3.2
+- 扩展ID: ehfaifmphgidjffemdoofienffiglepa
+- zip: PMVHavenAutoAssistant-v1.3.2.zip  (34778 B)  sha256 e4b38a9fdcc0e273485a33d181d687845e59e924c45de3b2d92860fcb9db6435
+- crx: PMVHavenAutoAssistant-v1.3.2.crx  (35349 B)  sha256 20a553266169e30ae0fbf56fcdfc45428e6ca9bad80d5f1e67dce5609a585e90
+- 文件数: 10
+- 备注: v1.3.2：修复「🔄 检查更新」在自动检测进行中被吞点击（manual 现可作废 in-flight 请求并重发，点一下必有反馈）；检查超时（8s）改为按失败处理，不再拿旧结果冒充最新；其余同 v1.3.1（无总开关 / 全屏来回跳修复 / 5 分钟检测 / 检查更新→自动更新两段式点击）
