@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.3.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.4.1  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -7,8 +7,15 @@
  * 核心逻辑（全屏自动隐藏/恢复、虚拟全屏、跳过卡顿、禁止静音、禁止暂停、
  * 随机播放、循环播放、总开关与各子功能开关）保持不变。
  *
+ * v1.4.1（更新检测交互按用户口径调整，逻辑不变）：
+ *   - 每 5 分钟检测一次新版本（进入播放列表页时也会立即检测一次）。
+ *   - 检测到有更新：面板更新行显示「🆕 发现新版本 vX（当前 vY）」+「⬇ 立即更新」按钮，
+ *     是否更新由用户自己点「立即更新」决定；不弹任何通知条。
+ *   - 断网/检测失败：不再显示「检查更新失败」，按「已是最新版本」正常显示。
+ *   - 面板更新行平时只显示「✅ 已是最新版本 vX」+ 常驻「🔄 检查更新」按钮。
+ *
  * v1.3.0：
- *   - 完全自动更新：面板「⚡ 自动更新」按钮 → chrome.runtime.sendMessage
+ *   - 完全自动更新：面板「⬇ 立即更新」按钮 → chrome.runtime.sendMessage
  *     ({type:'pmv_update_apply'}) → background.js 请求本地更新守护进程
  *     （scripts/updater.mjs，127.0.0.1:47613）下载新版本、原子替换插件目录文件，
  *     再由 background.js 调用 chrome.runtime.reload() 载入新版，全程零操作。
@@ -89,7 +96,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.4.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.4.1';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -591,7 +598,7 @@
         // v1.3.1：总开关已移除 —— 子功能按钮直接生效，不再需要主开关解锁
         bottom.appendChild(bulkRow);
 
-        // 更新提示行（默认隐藏）：新版本时显示「自动更新」按钮 + 已是最新提示 + 手动检查按钮
+        // 更新提示行（v1.4.1）：有更新 →「发现新版本 vX」+「立即更新」按钮；无更新/断网 →「已是最新版本」；检查按钮常驻
         const updateRow = document.createElement('div');
         updateRow.setAttribute('data-role', 'update');
         updateRow.setAttribute('style', 'display:none; margin-top:5px; padding-top:5px; border-top:1px solid #333; font-size:10px; color:#9ca3af;');
@@ -600,7 +607,7 @@
         const updateBtn = document.createElement('button');
         updateBtn.id = 'btn-update';
         updateBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:5px 0; cursor:pointer; border-radius:4px; border:none; font-weight:bold; background:#3b82f6; color:#fff; font-size:10px;');
-        updateBtn.textContent = '⚡ 自动更新';
+        updateBtn.textContent = '⬇ 立即更新';
         const updateCheckBtn = document.createElement('button');
         updateCheckBtn.id = 'btn-update-check';
         updateCheckBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:4px 0; cursor:pointer; border-radius:4px; border:none; background:#555; color:#fff; font-size:10px; opacity:0.85;');
@@ -734,7 +741,7 @@
             ui.notify.textContent = '';
         }
 
-        // ---- 更新提示行（仅页面小面板内显示；v1.3.1：始终提供「🔄 检查更新」） ----
+        // ---- 更新提示行（仅页面小面板内显示；v1.4.1：发现新版本→「立即更新」；无更新/断网→已是最新版本；检查按钮常驻） ----
         if (ui.updateRow) {
             const checking = !!(updateInfo && updateInfo.checking);
             // 检查更新按钮：常驻显示（检查中禁用 + 文案变化）
@@ -753,7 +760,7 @@
                 ui.updateMsg.style.color = '#fbbf24';
                 ui.updateMsg.style.display = '';
                 ui.updateBtn.style.display = '';
-                const btnText = updateInfo.downloading ? '⏳ 更新中...' : '⚡ 自动更新';
+                const btnText = updateInfo.downloading ? '⏳ 更新中...' : '⬇ 立即更新';
                 if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
                 ui.updateBtn.style.opacity = updateInfo.downloading ? '0.6' : '1';
             } else if (checking) {
@@ -763,14 +770,8 @@
                 ui.updateMsg.style.color = '#9ca3af';
                 ui.updateMsg.style.display = '';
                 ui.updateBtn.style.display = 'none';
-            } else if (updateInfo && updateInfo.checked && updateInfo.failed) {
-                ui.updateRow.style.display = '';
-                const msg4 = '⚠ 检查更新失败，可稍后重试';
-                if (ui.updateMsg.textContent !== msg4) ui.updateMsg.textContent = msg4;
-                ui.updateMsg.style.color = '#f59e0b';
-                ui.updateMsg.style.display = '';
-                ui.updateBtn.style.display = 'none';
             } else if (updateInfo && updateInfo.checked) {
+                // v1.4.1：无论「确实是最新」还是「断网/失败检测不到」，都只显示「已是最新版本」，不显示失败提示
                 ui.updateRow.style.display = '';
                 const msg2 = '✅ 已是最新版本 v' + updateInfo.current;
                 if (ui.updateMsg.textContent !== msg2) ui.updateMsg.textContent = msg2;
@@ -799,12 +800,13 @@
         refreshUI();
     }
 
-    // ==================== v1.2.0/v1.3.0/v1.3.1 自动更新（仅页面小面板内提示） ====================
+    // ==================== v1.2.0/v1.3.0/v1.3.1/v1.4.1 自动更新（仅页面小面板内提示） ====================
     // 每次使用（引擎启动时）检测一次；之后每 5 分钟复查一次（v1.3.1 起，原为 6 小时）。
-    // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⚡ 自动更新」按钮：
+    // 有新版本 → 小面板底部出现「🆕 发现新版本 vX（当前 vY）」+「⬇ 立即更新」按钮：
     // 该按钮触发「完全自动更新」链路（后台 SW ↔ 本地守护进程，自动替换文件并自动重载扩展）；
     // 守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
-    // v1.3.1 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「自动更新」）。
+    // v1.3.1 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「立即更新」）。
+    // v1.4.1：不弹通知；断网/检测失败按「已是最新版本」显示；更新按钮改叫「⬇ 立即更新」。
     let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading, checking, manual }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
@@ -867,11 +869,8 @@
                 checkedAt: Date.now()
             };
             refreshUI();
-            if (isManual) {
-                if (failed) showPanelNotification('检查更新失败：网络或 GitHub 接口不可达，请稍后重试', 'warning');
-                else if (hasUpdate) showPanelNotification('发现新版本 v' + latest + '，可点击「⚡ 自动更新」', 'info');
-                else showPanelNotification('已是最新版本 v' + current, 'success');
-            }
+            // v1.4.1：不弹窗提示（不用面板通知条）；手动检查也不再弹通知，结果只体现在更新行
+            void isManual;
         };
         try {
             fetch(REPO_API_LATEST, { cache: 'no-store' })
@@ -887,10 +886,9 @@
         timeoutId = setTimeout(function () { finish('', false, true); }, 8000);
     }
 
-    // v1.3.2：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流与 in-flight 阻塞）
-    // 有新版本 → 面板出现「⚡ 自动更新」按钮，再点一下即走完全自动更新。
+    // v1.4.1：面板「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流与 in-flight 阻塞）
+    // 不弹通知；有新版本 → 面板更新行出现「🆕 发现新版本 vX」+「⬇ 立即更新」按钮，再点一下走完全自动更新。
     function manualCheckForUpdate() {
-        showPanelNotification('正在检查最新版本…', 'info');
         checkForUpdate(true, true);
         refreshUI();
     }
@@ -921,7 +919,7 @@
         if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
         updateInfo.downloading = true;
         refreshUI();
-        showPanelNotification('正在自动更新到 v' + updateInfo.latest + '…', 'info');
+        showPanelNotification('正在更新到 v' + updateInfo.latest + '…', 'info');
         try {
             if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
                 chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {

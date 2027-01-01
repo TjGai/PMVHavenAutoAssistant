@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.4.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.4.1)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
@@ -211,7 +211,7 @@
         commit(patch);
     }
 
-    // ---------- 版本更新（v1.4.0：弹窗内即可「检查更新」→「自动更新」） ----------
+    // ---------- 版本更新（v1.4.1：弹窗内即可「检查更新」→ 有新版本「立即更新」；断网按已是最新显示） ----------
     const REPO_API_LATEST = 'https://api.github.com/repos/TjGai/PMVHavenAutoAssistant/releases/latest';
     const RELEASE_DL_PREFIX = 'https://github.com/TjGai/PMVHavenAutoAssistant/releases/download/v';
     const UPDATE_TTL_MS = 60000;      // 60s 内重复打开弹窗不重复请求
@@ -270,13 +270,11 @@
         } else if (updateState.manualNote) {
             text = updateState.manualNote;
             cls = 'warn';
-        } else if (updateState.failed) {
-            text = '⚠ 检查更新失败，可稍后重试';
-            cls = 'warn';
         } else if (updateState.hasUpdate) {
             text = '🆕 发现新版本 v' + updateState.latest;
             cls = 'new';
         } else if (updateState.checked) {
+            // v1.4.1：断网/检测失败与「确实是最新」都显示同一句「已是最新版本」，不显示失败提示
             text = '✅ 已是最新版本 v' + cur;
             cls = 'ok';
         }
@@ -292,7 +290,7 @@
         if (el.applyUpdateBtn) {
             const show = updateState.hasUpdate && !updateState.applying && !updateState.applied;
             el.applyUpdateBtn.style.display = show ? '' : 'none';
-            const applyText = updateState.applying ? '⏳ 更新中...' : '⚡ 自动更新';
+            const applyText = updateState.applying ? '⏳ 更新中...' : '⬇ 立即更新';
             if (el.applyUpdateBtn.textContent !== applyText) el.applyUpdateBtn.textContent = applyText;
             el.applyUpdateBtn.disabled = updateState.applying || updateState.applied;
         }

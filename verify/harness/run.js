@@ -544,7 +544,7 @@ const P = {
         });
     },
 
-    // v1.3.0：点击面板「⚡ 自动更新」按钮 → 应向后台发送 pmv_update_apply 并显示成功提示
+    // v1.4.1：点击面板「⬇ 立即更新」按钮 → 应向后台发送 pmv_update_apply 并显示成功提示
     clickUpdate: function clickUpdate(opts) {
         return new Promise(function (resolve) {
             var btn = document.getElementById('btn-update');
@@ -563,7 +563,7 @@ const P = {
         });
     },
 
-    // v1.3.1：点击面板「🔄 检查更新」按钮 → 设置远端版本号并读取面板更新行（检查后应显示新版本提示 + 自动更新按钮）
+    // v1.4.1：点击面板「🔄 检查更新」按钮 → 设置远端版本号并读取面板更新行（检查后应显示新版本提示 + 立即更新按钮）
     clickCheck: function clickCheck(opts) {
         return new Promise(function (resolve) {
             var btn = document.querySelector('#btn-update-check');
@@ -1129,8 +1129,8 @@ async function main() {
 
     // =====================================================================
     // 场景 B（v1.3.1 新需求）：V1 新会话默认全关 + 无总开关；V2 自动检测到新版本提示；
-    // V3 点击「⚡ 自动更新」→ 发送 pmv_update_apply；V4 点击「🔄 检查更新」手动拉取；
-    // V5 检查到新版本后即可见「⚡ 自动更新」按钮（无需等 5 分钟周期）。
+    // V3 点击「⬇ 立即更新」→ 发送 pmv_update_apply；V4 点击「🔄 检查更新」手动拉取；
+    // V5 检查到新版本后即可见「⬇ 立即更新」按钮（无需等 5 分钟周期）。
     // =====================================================================
     await navigate(base + '/home?kind=spa&seed=0');
     {
@@ -1148,41 +1148,48 @@ async function main() {
             'panelDisplay:p?getComputedStyle(p).display:null};' +
             '})()');
         const allOff = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
-        addResult('V1', 'v1.4.0 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
+        addResult('V1', 'v1.4.1 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
             r.appeared && allOff && st.sessionFlag === true && st.masterBtns === 0 && st.masterText === false,
             '面板出现=' + r.appeared + '（' + r.ms + 'ms）；复位后 storage=' + JSON.stringify(st.store) +
             '；auto_master=' + st.masterKey + '；面板总开关按钮数=' + st.masterBtns + '；含「总开关」文案=' + st.masterText +
             '；session 旗标已写入=' + st.sessionFlag + '；面板 display=' + st.panelDisplay,
             { r: r, st: st });
 
-        // V2：把「远端最新版本」设为 1.5.0（高于当前 1.4.0），离开再进入 /playlists 触发 startEngine → checkForUpdate
+        // V2：把「远端最新版本」设为 1.5.0（高于当前 1.4.1），离开再进入 /playlists 触发 startEngine → checkForUpdate
         const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.5.0', settleMs: 1200 }), 20000);
-        addResult('V2', '自动更新检测：检测到远端新版本 v1.5.0 → 小面板内显示新版本提示与「⚡ 自动更新」按钮',
-            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /1\.5\.0/.test(String(up.msg || '')) && /自动更新/.test(String(up.btnText || '')),
-            '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；自动更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
+        addResult('V2', 'v1.4.1 更新检测：检测到远端新版本 v1.5.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
+            up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /发现新版本/.test(String(up.msg || '')) && /1\.5\.0/.test(String(up.msg || '')) && /立即更新/.test(String(up.btnText || '')),
+            '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；立即更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
 
-        // V3（v1.3.0）：点击「⚡ 自动更新」→ 向后台 SW 发送 pmv_update_apply，回复 ok/updated 时显示成功提示
+        // V3（v1.4.1）：点击「⬇ 立即更新」→ 向后台 SW 发送 pmv_update_apply，回复 ok/updated 时显示成功提示
         const cu = await cdp.evaluate(callPage(P.clickUpdate, { settleMs: 600 }), 10000);
         const sentApply = (cu.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
-        addResult('V3', 'v1.3.0 全自动更新：点击「⚡ 自动更新」→ 发送 pmv_update_apply 到后台 SW → 面板提示更新已应用/即将自动重载',
+        addResult('V3', 'v1.4.1 全自动更新：点击「⬇ 立即更新」→ 发送 pmv_update_apply 到后台 SW → 面板提示更新已应用/即将自动重载',
             cu.btn === true && sentApply && /更新已应用/.test(String(cu.notifyText || '')),
             '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；通知 display="' + cu.notifyDisplay + '" 文案="' + cu.notifyText + '"',
             cu);
 
-        // V4（v1.3.1）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⚡ 自动更新」
+        // V4（v1.4.1）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⬇ 立即更新」
         const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.1', settleMs: 900 }), 10000);
-        addResult('V4', 'v1.4.0 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.5.1 → 面板刷新为新版本提示 + 可点「⚡ 自动更新」',
-            mc.btn === true && mc.rowDisplay !== 'none' && /1\.5\.1/.test(String(mc.msg || '')) && /自动更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
-            '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；自动更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
+        addResult('V4', 'v1.4.1 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.5.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
+            mc.btn === true && mc.rowDisplay !== 'none' && /发现新版本/.test(String(mc.msg || '')) && /1\.5\.1/.test(String(mc.msg || '')) && /立即更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
+            '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；立即更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
             mc);
 
-        // V5（v1.4.0）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.4.0」，不出现自动更新按钮
-        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.4.0', settleMs: 900 }), 10000);
-        addResult('V5', 'v1.4.0 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现自动更新按钮',
+        // V5（v1.4.1）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.4.1」，不出现立即更新按钮
+        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.4.1', settleMs: 900 }), 10000);
+        addResult('V5', 'v1.4.1 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
             mc2.btn === true && /已是最新版本/.test(String(mc2.msg || '')) && mc2.updateBtnDisplay === 'none',
-            '提示="' + mc2.msg + '"；自动更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
+            '提示="' + mc2.msg + '"；立即更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
             mc2);
+
+        // V6（v1.4.1）：断网/检测失败 → 按用户口径显示「✅ 已是最新版本」，不显示失败提示
+        const mc3 = await cdp.evaluate(callPage(P.clickCheck, { latest: '', settleMs: 900 }), 10000);
+        addResult('V6', 'v1.4.1 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
+            mc3.btn === true && /已是最新版本/.test(String(mc3.msg || '')) && !/失败/.test(String(mc3.msg || '')) && mc3.updateBtnDisplay === 'none',
+            '提示="' + mc3.msg + '"；立即更新按钮 display="' + mc3.updateBtnDisplay + '"；通知="' + mc3.notifyText + '"',
+            mc3);
     }
 
     // ---- 收尾 ----

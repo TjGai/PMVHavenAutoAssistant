@@ -41,3 +41,11 @@
 - crx: PMVHavenAutoAssistant-v1.4.0.crx  (38071 B)  sha256 982b3c10d5f411a269d58e529bda5e62abc137e6926f5146c03ff28212ffb3a2
 - 文件数: 10
 - 备注: v1.4.0（新增功能）：工具栏弹窗新增「版本更新」区 —— 「🔄 检查更新」点击即拉 GitHub 最新 Release，有新版本出现「⚡ 自动更新」再点一下发 pmv_update_apply 走完全自动链路（本地守护进程替换文件 + SW 自动重载），无守护进程时降级下载 crx；顺手修 background.applyNow() 漏传 updated/pendingReload 导致「已应用」被误判为「未取到新版本」，并把 /check 超时从 2.5s 放宽到 20s（下载+解压需要时间）
+
+## 1.4.1 — 2027-01-01 12:27
+- 版本: 1.4.1
+- 扩展ID: ehfaifmphgidjffemdoofienffiglepa
+- zip: PMVHavenAutoAssistant-v1.4.1.zip  (37979 B)  sha256 e08592e098c2bc1b58fd490afd890af9d1656bdd44562fffe15b442f5c45774a
+- crx: PMVHavenAutoAssistant-v1.4.1.crx  (38550 B)  sha256 e0d2b348a25ba9b70866c4e2a58175b7a25f5e40eaa3d556ec7aed7713fc2be5
+- 文件数: 10
+- 备注: v1.4.1：更新检测交互按用户口径调整（逻辑不变）—— 每 5 分钟检测一次新版本；检测到有更新时仅在面板更新行显示「🆕 发现新版本 vX（当前 vY）」+「⬇ 立即更新」按钮（更新按钮由「⚡ 自动更新」改名，是否更新由用户自己点）；断网/检测失败不再显示失败提示，按「✅ 已是最新版本」正常显示；不弹通知提示（面板通知条只在点击「立即更新」后的进行中/完成时出现）；弹窗同步同口径（离线显示已是最新、按钮叫「立即更新」）。
