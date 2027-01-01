@@ -33,3 +33,11 @@
 - crx: PMVHavenAutoAssistant-v1.3.2.crx  (35349 B)  sha256 20a553266169e30ae0fbf56fcdfc45428e6ca9bad80d5f1e67dce5609a585e90
 - 文件数: 10
 - 备注: v1.3.2：修复「🔄 检查更新」在自动检测进行中被吞点击（manual 现可作废 in-flight 请求并重发，点一下必有反馈）；检查超时（8s）改为按失败处理，不再拿旧结果冒充最新；其余同 v1.3.1（无总开关 / 全屏来回跳修复 / 5 分钟检测 / 检查更新→自动更新两段式点击）
+
+## 1.4.0 — 2027-01-01 12:05
+- 版本: 1.4.0
+- 扩展ID: ehfaifmphgidjffemdoofienffiglepa
+- zip: PMVHavenAutoAssistant-v1.4.0.zip  (37500 B)  sha256 4e22f895cf303de5bb31a2e42474391875cc9ad383478cc3d0bb46e9e33ae623
+- crx: PMVHavenAutoAssistant-v1.4.0.crx  (38071 B)  sha256 982b3c10d5f411a269d58e529bda5e62abc137e6926f5146c03ff28212ffb3a2
+- 文件数: 10
+- 备注: v1.4.0（新增功能）：工具栏弹窗新增「版本更新」区 —— 「🔄 检查更新」点击即拉 GitHub 最新 Release，有新版本出现「⚡ 自动更新」再点一下发 pmv_update_apply 走完全自动链路（本地守护进程替换文件 + SW 自动重载），无守护进程时降级下载 crx；顺手修 background.applyNow() 漏传 updated/pendingReload 导致「已应用」被误判为「未取到新版本」，并把 /check 超时从 2.5s 放宽到 20s（下载+解压需要时间）

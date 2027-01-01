@@ -89,7 +89,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.3.2';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.4.0';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断

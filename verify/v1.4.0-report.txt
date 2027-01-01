@@ -1,0 +1,125 @@
+================================================================
+ PMV Haven Auto Assistant — 静态验证报告
+================================================================
+生成时间 : 2027-01-01T04:05:07.474Z
+目标目录 : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant
+Node     : v22.23.4
+文件指纹 :
+  manifest.json  sha256:1eab20611b64fdb2…    2219 B  2027-01-01T04:02:43.898Z
+  content.js     sha256:46c99c0e2ebddc09…   63731 B  2027-01-01T04:02:43.897Z
+  background.js  sha256:7ab510fc39fa83c9…    6626 B  2027-01-01T04:04:50.847Z
+  popup.js       sha256:f58e23ad3e77da23…   25191 B  2027-01-01T04:04:27.540Z
+  popup.html     sha256:169bfcc3b2fdabf4…    3588 B  2027-01-01T04:02:02.162Z
+  popup.css      sha256:71866aa4b277c04c…   10841 B  2027-01-01T04:04:10.796Z
+
+----------------------------------------------------------------
+[PASS] A.content.js语法检查 content.js
+         → node --check 通过
+[PASS] A.popup.js语法检查 popup.js
+         → node --check 通过
+[PASS] A.background.js语法检查 background.js
+         → node --check 通过
+[PASS] B0      manifest.json 可读
+         → JSON 解析通过
+[PASS] B1      manifest_version === 3
+         → manifest_version = 3
+[PASS] B2      version 格式合法
+         → version = 1.4.0
+[PASS] B3      content_scripts.matches 覆盖 /playlists 或「全站注入 + 脚本内路由守卫」
+         → 全站注入 + 脚本内路由守卫：matches = https://pmvhaven.com/* , *://*.pmvhaven.com/*（不再限定 /playlists）；content.js 内 isPlaylis
+           tRoute() 以 pathname 前缀判定 /playlists，并由 syncRoute() → startEngine()/stopEngine() 启停监控引擎，路由职责由 manifest 移交脚本内守卫
+[PASS] B4      permissions 仅 storage/alarms
+         → permissions = ["storage","alarms"]
+[PASS] B9      background.service_worker 存在且文件存在
+         → background.service_worker = background.js（文件存在）
+[PASS] B5      action.default_popup 存在且文件存在
+         → action.default_popup = popup.html（文件存在）
+[PASS] B6      icons 文件存在
+         → icons/icon16.png, icons/icon32.png, icons/icon48.png, icons/icon128.png 均存在
+[PASS] B7      content_scripts.js 文件存在
+         → content.js 均存在
+[PASS] B8      popup.html 引用的资源存在
+         → popup.js, popup.css 均存在
+[PASS] C1      DEFAULTS key 集合一致（content.js ↔ popup.js）
+         → {jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] C2      auto_ 前缀键集合一致且与 DEFAULTS 对应
+         → content.js: {auto_jump, auto_sound, auto_nopause, auto_shuffle, auto_loop, auto_fullscreen}；popup.js: {auto_ju
+           mp, auto_sound, auto_nopause, auto_shuffle, auto_loop, auto_fullscreen}
+[PASS] C3      SUB_KEYS 集合一致（content.js ↔ popup.js）
+         → {jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] C4      LABELS key 集合一致（content.js ↔ popup.js）
+         → {jump, sound, nopause, shuffle, loop, fullscreen}
+[PASS] D1      popup.js 引用的 DOM id 均存在于 popup.html
+         → 12 处引用 / 12 个 id 全部命中: wrap, toggleGrid, statusDot, allOn, allOff, pageState, openSite, resetBtn, extVer, upda
+           teMsg, checkUpdateBtn, applyUpdateBtn
+[PASS] D2      版本号展示一致（popup / 页面面板 ↔ manifest.version）
+         → manifest v1.4.0；popup 动态读取 getManifest()；面板标题同步
+[PASS] E1      innerHTML 赋值次数 ≤1 且仅初始化
+         → 未发现 .innerHTML 赋值（DOM 复用/增量更新）
+[WARN] E2      热路径内无 querySelectorAll('button')
+         → 共 1 处，位于定时器可达路径但受早退/缓存/条件保护（非每 tick 执行）: content.js:1099 @getToggleButtons()
+[PASS] E3      innerText 使用次数为 0
+         → 未发现 .innerText（已改用 textContent）
+[PASS] E4      MutationObserver 已节流或非 subtree
+         → observe{subtree:false} @content.js:426：未使用 subtree；observe{childList:true, subtree:true} @content.js:1252：subt
+           ree:true 但已节流合并；observe{childList:true, subtree:true} @content.js:1252：subtree:true 但已节流合并
+[WARN] E5      周期定时器(≤1000ms)内无 DOM 写入/全页查询
+         → 每次 tick 必然执行的 DOM 写入/全页查询为 0；以下重活均受 if / 早退 / 缓存 / 快照 diff 保护（稳态不执行）: setInterval(1000ms) @content.js:1248 入口函
+           数[heartbeat]：每次 tick 必然执行 → DOM 写入 0 处、全页查询 0 处；受 if/早退/缓存/diff 保护（非每 tick）→ DOM 写入 148 处、全页查询 2 处（写入示例: conte
+           nt.js:375 @ensureFsStyle()、content.js:377 @ensureFsStyle()、content.js:378 @ensureFsStyle()）；路径可达函数[heartbeat, 
+           checkForUpdate, isVersionNewer, finish, showPanelNotification, refreshUI, getVideo, bindVideo, pickVideo, getL
+           atestSettings, createPanel, currentVersion, autoMaintenance, syncToggleButtons, invalidateButtonCache, getTogg
+           leButtons, removeVirtualFullscreen, clearFsMark, isFsMarked, stopFsGuard, applyVirtualFullscreen, setFsMark, s
+           tartFsGuard, ensureFsStyle, refreshActiveVideo, evaluateVideo, startCountdown, run, stopCountdown]；setInterval
+           (500ms) @content.js:1340 入口函数[syncRoute, isPlaylistRoute]：每次 tick 必然执行 → DOM 写入 0 处、全页查询 0 处；受 if/早退/缓存/diff 保
+           护（非每 tick）→ DOM 写入 151 处、全页查询 2 处（写入示例: content.js:296 @markManualExit()、content.js:297 @markManualExit()、cont
+           ent.js:375 @ensureFsStyle()）；路径可达函数[syncRoute, resetForRouteChange, requestMaintenance, autoMaintenance, syncT
+           oggleButtons, invalidateButtonCache, getToggleButtons, removeVirtualFullscreen, refreshUI, getVideo, bindVideo
+           , pickVideo, getLatestSettings, createPanel, clearFsMark, isFsMarked, stopFsGuard, applyVirtualFullscreen, set
+           FsMark, startFsGuard, ensureFsStyle, showPanelNotification, refreshActiveVideo, evaluateVideo, startCountdown,
+            run, stopCountdown, unbindVideo, stopEngine, startEngine, checkForUpdate, isVersionNewer, finish, currentVers
+           ion, bindNativeFsListeners, noteExitSignal, onNativeFullscreenChange, markManualExit, pluginExitNativeFs, isPl
+           aylistRoute]；自调度 setTimeout 链(1000ms) @content.js:1073 入口函数[run, evaluateVideo, refreshUI, getLatestSettings, 
+           getVideo]：每次 tick 必然执行 → DOM 写入 0 处、全页查询 0 处；受 if/早退/缓存/diff 保护（非每 tick）→ DOM 写入 137 处、全页查询 1 处（写入示例: content.
+           js:515 @createPanel()、content.js:517 @createPanel()、content.js:525 @createPanel()）；路径可达函数[run, showPanelNotifi
+           cation, refreshUI, getVideo, bindVideo, pickVideo, getLatestSettings, createPanel, evaluateVideo, startCountdo
+           wn, stopCountdown]
+[PASS] E6      ≤1000ms 定时器路径内无 document.querySelector 全页查询
+         → 未发现 document.querySelector 全页查询
+[PASS] G1      v1.1 稳定性守卫：SPA 路由守卫 + 全屏 data 属性抗重写
+         → [OK] 无顶部硬性 return 守卫 → 未发现 if (!...href/pathname...includes('/playlists')) return 形态；[OK] isPlaylistRoute() 路由
+           判定 → L50 基于 pathname 前缀判断 /playlists；[OK] popstate/hashchange 监听 → popstate@L1338，hashchange@L1339；[OK] 轮询兜底 s
+           etInterval(syncRoute) → L1340 `setInterval(syncRoute, config.routePollInterval)`（兜底 pushState/replaceState 跳转）
+           ；[OK] startEngine()/stopEngine() 启停逻辑 → startEngine@L1241，stopEngine@L1258；[OK] 全屏标记不再使用 class（无 pmv-auto-fs-t
+           arget） → 原文（含注释）未出现 pmv-auto-fs-target，未检出 classList fs 类名操作；[OK] data-pmv-fs 属性标记 + 属性选择器 CSS → data-pmv-fs@L
+           256；CSS 规则 video[data-pmv-fs="1"]{...!important} 由属性选择器驱动；[OK] 属性守护 MutationObserver(attributes:true + attribu
+           teFilter) → observe 选项 `{ attributes: true, attributeFilter: ['class', 'style', FS_ATTR] }` @L426；startFsGuard
+           @L407；守卫内创建 MutationObserver；applyVirtualFullscreen 内调用 startFsGuard(video)
+[PASS] F1      关键功能标记保留（启发式）
+         → 页面限定 /playlists、监听 popup 设置变更、Escape 退出全屏、派发跳过按键、Shuffle/Loop 按钮状态判断、音量锁定、DOM 变化监听、虚拟全屏样式节点、v1.2 新会话默认全关复位（sto
+           rage.session 旗标）、v1.2 版本检测接口（GitHub Release latest）、v1.2 面板内 Update 按钮、v1.3 面板→后台自动更新消息、v1.3 面板内「⚡ 自动更新」按钮
+----------------------------------------------------------------
+汇总: PASS 25 / FAIL 0 / WARN 2  (共 27 项)
+结论: PASS（含 2 项 WARN 提示）
+================================================================
+
+判定规则说明（静态启发式，不执行插件代码）:
+  · A 语法：node --check；B manifest 字段与引用文件存在性；
+  · C 键名契约：DEFAULTS / auto_<key> / SUB_KEYS / LABELS 在 content.js 与 popup.js 间集合相等；
+  · D DOM id：popup.js 的 getElementById / querySelector(#id) 目标必须存在于 popup.html 或由 popup.js 自建；
+  · E1 严格模式：定时器 / MutationObserver / rAF 可达链上出现非初始化函数的 innerHTML|outerHTML|insertAdjacentHTML 即 FAIL；
+  · E2/E5/E6 守卫感知：区分「每次 tick 必然执行」（无条件，FAIL）与「受 if / else / 三元 / && / || / case /
+    快照 diff 早退 / 缓存 TTL 早退 / isConnected 缓存 保护」（非每 tick，仅 WARN 提示）；
+  · E4：subtree:true 且回调未节流、且回调本身有 DOM 写入/全页查询/可达渲染函数 → FAIL；回调仅置脏标记 → WARN；
+  · B3：matches 全部含 /playlists → PASS；否则若 matches 覆盖全站（如 https://pmvhaven.com/*、*://*.pmvhaven.com/*）
+    且 content.js 检出路由守卫（isPlaylistRoute + '/playlists' 路径判断 + startEngine/stopEngine）→ PASS
+    （说明记为「全站注入 + 脚本内路由守卫」）；两者都不满足才 FAIL；
+  · F1：关键功能标记保留（/playlists、storage.onChanged、Escape、KeyboardEvent、aria-pressed、volume、
+    MutationObserver、auto-fullscreen-style），仅作回归提示，缺失只记 WARN；
+  · G1：v1.1 稳定性守卫（8 个子项全过才 PASS）：顶部无硬性 `if (!...href.includes('/playlists')) return`；
+    isPlaylistRoute() 基于 pathname 前缀；popstate/hashchange 监听；setInterval(syncRoute) 轮询兜底；
+    startEngine/stopEngine 启停；全屏标记不再用 class（原文不得出现 pmv-auto-fs-target）；
+    改用 data-pmv-fs 属性 + 属性选择器 CSS；MutationObserver(attributes:true, attributeFilter 含 data-pmv-fs/FS_ATTR) 守护。
+  · 已知局限：不执行代码；无分号写法下 if 单语句范围可能偏大；E2 仅统计定时器路径，观察器路径由 E4 覆盖。
+  · 自检：verify.js 已用「合规夹具」与「注入缺陷夹具」双向验证；G1 另用 verify/baseline-v5.0.0-src（旧版硬性 return + class 标记）验证可检出。
+

@@ -26,7 +26,7 @@
         } catch (err) { return ''; }
     }
 
-    function daemonGet(path) {
+    function daemonGet(path, timeoutMs) {
         return new Promise(function (resolve) {
             let done = false;
             const finish = function (v) { if (!done) { done = true; resolve(v); } };
@@ -35,7 +35,7 @@
                 const timer = setTimeout(function () {
                     if (ctrl) { try { ctrl.abort(); } catch (e) { /* ignore */ } }
                     finish(null);
-                }, 2500);
+                }, typeof timeoutMs === 'number' ? timeoutMs : 2500);
                 fetch(DAEMON + path, ctrl ? { cache: 'no-store', signal: ctrl.signal } : { cache: 'no-store' })
                     .then(function (r) { return r && r.ok ? r.json() : null; })
                     .then(function (j) { clearTimeout(timer); finish(j || null); })
@@ -97,14 +97,16 @@
     }
 
     function applyNow() {
-        return daemonGet('/check').then(function (res) {
+        // v1.4.0：/check 会下载 + 解压 + 替换文件，超时放宽到 20s；且响应必须带回 updated/pendingReload
+        //（此前漏传导致面板/弹窗把「已应用」误判成「没取到新版本」）
+        return daemonGet('/check', 20000).then(function (res) {
             if (!res) return { ok: false, reason: 'daemon-down' };
             if (res.updated || res.pendingReload) {
-                // 文件已替换：短暂延迟后重载扩展（让 sendResponse 先回给面板）
+                // 文件已替换：短暂延迟后重载扩展（让 sendResponse 先回给面板/弹窗）
                 setTimeout(function () { try { chrome.runtime.reload(); } catch (e) { /* ignore */ } }, 400);
-                return { ok: true, version: res.version || '', latest: res.latest || '' };
+                return { ok: true, updated: true, pendingReload: true, version: res.version || '', latest: res.latest || '' };
             }
-            return { ok: true, version: res.version || '', latest: res.latest || '', updated: false };
+            return { ok: true, updated: false, pendingReload: false, version: res.version || '', latest: res.latest || '', reason: 'not-updated' };
         }).catch(function () { return { ok: false, reason: 'daemon-error' }; });
     }
 

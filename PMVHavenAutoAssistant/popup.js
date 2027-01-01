@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.3.2)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.4.0)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
@@ -59,7 +59,10 @@
         pageState: document.getElementById('pageState'),
         openSite: document.getElementById('openSite'),
         resetBtn: document.getElementById('resetBtn'),
-        extVer: document.getElementById('extVer')
+        extVer: document.getElementById('extVer'),
+        updateMsg: document.getElementById('updateMsg'),
+        checkUpdateBtn: document.getElementById('checkUpdateBtn'),
+        applyUpdateBtn: document.getElementById('applyUpdateBtn')
     };
 
     let state = Object.assign({}, DEFAULTS);
@@ -208,6 +211,185 @@
         commit(patch);
     }
 
+    // ---------- 版本更新（v1.4.0：弹窗内即可「检查更新」→「自动更新」） ----------
+    const REPO_API_LATEST = 'https://api.github.com/repos/TjGai/PMVHavenAutoAssistant/releases/latest';
+    const RELEASE_DL_PREFIX = 'https://github.com/TjGai/PMVHavenAutoAssistant/releases/download/v';
+    const UPDATE_TTL_MS = 60000;      // 60s 内重复打开弹窗不重复请求
+    const UPDATE_TIMEOUT_MS = 8000;   // 超时按失败处理
+
+    const updateState = {
+        checked: false,
+        checking: false,
+        hasUpdate: false,
+        latest: '',
+        current: '',
+        failed: false,
+        applying: false,
+        applied: false,
+        appliedVersion: '',
+        manualNote: '',
+        checkedAt: 0
+    };
+    let updateInFlight = false;
+    let updateReqSeq = 0;
+
+    function getVersion() {
+        try {
+            const m = chrome.runtime.getManifest();
+            if (m && m.version) return String(m.version);
+        } catch (err) { /* ignore */ }
+        return '';
+    }
+
+    // true 表示 remote 比 local 新（1.10.0 > 1.9.0）
+    function isVersionNewer(remote, local) {
+        const a = String(remote || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+        const b = String(local || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+        const n = Math.max(a.length, b.length);
+        for (let i = 0; i < n; i++) {
+            const x = a[i] || 0, y = b[i] || 0;
+            if (x > y) return true;
+            if (x < y) return false;
+        }
+        return false;
+    }
+
+    function renderUpdate() {
+        if (!el.updateMsg) return;
+        const cur = updateState.current || getVersion();
+        let text = '当前版本 v' + cur;
+        let cls = '';
+        if (updateState.applied) {
+            text = '✅ 更新已应用 v' + (updateState.appliedVersion || updateState.latest) + '，即将自动重载';
+            cls = 'ok';
+        } else if (updateState.applying) {
+            text = '⏳ 正在自动更新到 v' + updateState.latest + '…';
+            cls = 'ok';
+        } else if (updateState.checking) {
+            text = '正在检查最新版本…';
+        } else if (updateState.manualNote) {
+            text = updateState.manualNote;
+            cls = 'warn';
+        } else if (updateState.failed) {
+            text = '⚠ 检查更新失败，可稍后重试';
+            cls = 'warn';
+        } else if (updateState.hasUpdate) {
+            text = '🆕 发现新版本 v' + updateState.latest;
+            cls = 'new';
+        } else if (updateState.checked) {
+            text = '✅ 已是最新版本 v' + cur;
+            cls = 'ok';
+        }
+        if (el.updateMsg.textContent !== text) el.updateMsg.textContent = text;
+        el.updateMsg.className = 'update-msg' + (cls ? ' ' + cls : '');
+
+        if (el.checkUpdateBtn) {
+            const busy = updateState.checking || updateState.applying;
+            const checkText = updateState.checking ? '⏳ 检查中...' : '🔄 检查更新';
+            if (el.checkUpdateBtn.textContent !== checkText) el.checkUpdateBtn.textContent = checkText;
+            el.checkUpdateBtn.disabled = busy;
+        }
+        if (el.applyUpdateBtn) {
+            const show = updateState.hasUpdate && !updateState.applying && !updateState.applied;
+            el.applyUpdateBtn.style.display = show ? '' : 'none';
+            const applyText = updateState.applying ? '⏳ 更新中...' : '⚡ 自动更新';
+            if (el.applyUpdateBtn.textContent !== applyText) el.applyUpdateBtn.textContent = applyText;
+            el.applyUpdateBtn.disabled = updateState.applying || updateState.applied;
+        }
+    }
+
+    // manual=true 表示用户点了「🔄 检查更新」：不受 TTL / in-flight 限制，点一下必有反馈
+    function checkUpdate(manual) {
+        const now = Date.now();
+        if (!manual) {
+            if (updateState.checking || updateInFlight) return;
+            if (updateState.checked && now - updateState.checkedAt < UPDATE_TTL_MS) return;
+        }
+        updateInFlight = true;
+        const seq = ++updateReqSeq;
+        const cur = getVersion();
+        updateState.current = cur;
+        updateState.checking = true;
+        updateState.failed = false;
+        updateState.manualNote = '';
+        renderUpdate();
+        let finished = false;
+        let timer = 0;
+        function finish(latest, hasUpdate, failed) {
+            if (finished || seq !== updateReqSeq) return; // 已被更新的请求取代
+            finished = true;
+            if (timer) { clearTimeout(timer); timer = 0; }
+            updateInFlight = false;
+            updateState.checking = false;
+            updateState.checked = true;
+            updateState.checkedAt = Date.now();
+            updateState.failed = !!failed;
+            updateState.hasUpdate = !failed && !!hasUpdate;
+            updateState.latest = (latest || '').replace(/^v/i, '');
+            renderUpdate();
+        }
+        try {
+            fetch(REPO_API_LATEST, { cache: 'no-store' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (j) {
+                    const latest = j && typeof j.tag_name === 'string' ? j.tag_name.replace(/^v/i, '') : '';
+                    if (!latest) { finish('', false, true); return; }
+                    finish(latest, isVersionNewer(latest, cur), false);
+                })
+                .catch(function () { finish('', false, true); });
+        } catch (err) { finish('', false, true); }
+        timer = setTimeout(function () { finish('', false, true); }, UPDATE_TIMEOUT_MS);
+    }
+
+    function downloadCrxFallback() {
+        const latest = updateState.latest;
+        if (!latest) return;
+        try {
+            const a = document.createElement('a');
+            a.href = RELEASE_DL_PREFIX + latest + '/PMVHavenAutoAssistant-v' + latest + '.crx';
+            a.download = 'PMVHavenAutoAssistant-v' + latest + '.crx';
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
+            updateState.manualNote = '本地自动更新服务未运行：已下载 .crx，拖入 chrome://extensions 安装';
+        } catch (err) {
+            updateState.manualNote = '本地自动更新服务未运行，请稍后重试';
+        }
+        updateState.applying = false;
+        renderUpdate();
+    }
+
+    function applyUpdate() {
+        if (!updateState.hasUpdate || updateState.applying || updateState.applied) return;
+        updateState.applying = true;
+        updateState.manualNote = '';
+        renderUpdate();
+        try {
+            if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+                chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
+                    void chrome.runtime.lastError;
+                    updateState.applying = false;
+                    if (r && r.ok) {
+                        if (r.updated || r.pendingReload) {
+                            updateState.applied = true;
+                            updateState.appliedVersion = r.version || updateState.latest;
+                            updateState.hasUpdate = false;
+                            renderUpdate();
+                            return;
+                        }
+                        updateState.manualNote = '未取到可应用的新版本（latest: ' + ((r && r.latest) || '-') + '）';
+                        renderUpdate();
+                        return;
+                    }
+                    downloadCrxFallback();
+                });
+                return;
+            }
+        } catch (err) { /* 走降级路径 */ }
+        downloadCrxFallback();
+    }
+
     // ---------- 页面状态 ----------
     function queryActiveTab() {
         return new Promise(function (resolve) {
@@ -331,6 +513,8 @@
         });
         el.resetBtn.addEventListener('click', onReset);
         el.openSite.addEventListener('click', onOpenSite);
+        if (el.checkUpdateBtn) el.checkUpdateBtn.addEventListener('click', function () { checkUpdate(true); });
+        if (el.applyUpdateBtn) el.applyUpdateBtn.addEventListener('click', applyUpdate);
     }
 
     function bindTabWatchers() {
@@ -391,6 +575,8 @@
         bindEvents();
         bindTabWatchers();
         bindStorageWatcher();
+        renderUpdate();
+        checkUpdate(false); // 打开弹窗先自动查一次（60s 内不重复请求）；点「🔄 检查更新」可随时强制刷新
 
         let storageDone = false;
         let tabDone = false;
