@@ -4,9 +4,6 @@ Thumbs.db
 *.swp
 *~
 
-# 打包产物（由 release 流程生成）
-*.zip
-
 # 本地临时与运行产物
 .workbuddy/
 node_modules/
@@ -15,3 +12,12 @@ node_modules/
 # 历史报告是溯源材料，保留入库；无头浏览器临时 profile 不入库
 verify/harness/.tmp/
 verify/harness/tmp/
+
+# 发布产物：zip / crx / sha256 只随 GitHub Release 分发，不入 git 历史
+dist/*.zip
+dist/*.crx
+dist/*.sha256
+
+# 签名私钥绝不入库（只存本机 ~/.key/）
+*.pem
+*.key
