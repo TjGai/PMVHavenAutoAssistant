@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.2.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.3.0)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
@@ -59,7 +59,8 @@
         allOff: document.getElementById('allOff'),
         pageState: document.getElementById('pageState'),
         openSite: document.getElementById('openSite'),
-        resetBtn: document.getElementById('resetBtn')
+        resetBtn: document.getElementById('resetBtn'),
+        extVer: document.getElementById('extVer')
     };
 
     let state = Object.assign({}, DEFAULTS);
@@ -389,7 +390,17 @@
     }
 
     // ---------- 初始化 ----------
+    // 版本号直接取 chrome.runtime.getManifest()，以后升级只需改 manifest.json，永不与浏览器显示不一致
+    function renderVersion() {
+        if (!el.extVer) return;
+        try {
+            const m = chrome.runtime.getManifest();
+            if (m && m.version) el.extVer.textContent = 'v' + m.version;
+        } catch (err) { /* 保持 HTML 中的静态兜底文本 */ }
+    }
+
     function init() {
+        renderVersion();
         buildGrid();
         bindEvents();
         bindTabWatchers();

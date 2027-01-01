@@ -1,16 +1,16 @@
 ================================================================
  PMV Haven Auto Assistant — 静态验证报告
 ================================================================
-生成时间 : 2027-01-01T02:59:56.503Z
+生成时间 : 2027-01-01T03:09:26.344Z
 目标目录 : /Users/tj.gai/Downloads/PMVHavenAutoAssistant插件优化/PMVHavenAutoAssistant
 Node     : v22.23.4
 文件指纹 :
   manifest.json  sha256:d3a31d73183c1049…    1678 B  2024-01-01T00:00:00.000Z
   content.js     sha256:41667a543b51d8e9…   52693 B  2024-01-01T00:00:00.000Z
   background.js  sha256:4f01575cd4f2b005…    6248 B  2024-01-01T00:00:00.000Z
-  popup.js       sha256:ffa92d847a00f59b…   16772 B  2024-01-01T00:00:00.000Z
-  popup.html     sha256:023cf50a55d0a962…    3126 B  2024-01-01T00:00:00.000Z
-  popup.css      sha256:dbc4b6ffa78a8d41…   10634 B  2024-01-01T00:00:00.000Z
+  popup.js       sha256:627611592e17e981…   17255 B  2027-01-01T03:08:45.733Z
+  popup.html     sha256:90f21d69995bbebc…    3151 B  2027-01-01T03:08:35.578Z
+  popup.css      sha256:c1d617fbb7aefbdb…   10634 B  2027-01-01T03:08:45.761Z
 
 ----------------------------------------------------------------
 [PASS] A.content.js语法检查 content.js
@@ -50,8 +50,10 @@ Node     : v22.23.4
 [PASS] C4      LABELS key 集合一致（content.js ↔ popup.js）
          → {master, jump, sound, nopause, shuffle, loop, fullscreen}
 [PASS] D1      popup.js 引用的 DOM id 均存在于 popup.html
-         → 10 处引用 / 10 个 id 全部命中: wrap, toggleGrid, masterBtn, masterDot, lockHint, allOn, allOff, pageState, openSite, r
-           esetBtn
+         → 11 处引用 / 11 个 id 全部命中: wrap, toggleGrid, masterBtn, masterDot, lockHint, allOn, allOff, pageState, openSite, r
+           esetBtn, extVer
+[PASS] D2      版本号展示一致（popup / 页面面板 ↔ manifest.version）
+         → manifest v1.3.0；popup 动态读取 getManifest()；面板标题同步
 [PASS] E1      innerHTML 赋值次数 ≤1 且仅初始化
          → 未发现 .innerHTML 赋值（DOM 复用/增量更新）
 [WARN] E2      热路径内无 querySelectorAll('button')
@@ -97,7 +99,7 @@ Node     : v22.23.4
          → 页面限定 /playlists、监听 popup 设置变更、Escape 退出全屏、派发跳过按键、Shuffle/Loop 按钮状态判断、音量锁定、DOM 变化监听、虚拟全屏样式节点、v1.2 新会话默认全关复位（sto
            rage.session 旗标）、v1.2 版本检测接口（GitHub Release latest）、v1.2 面板内 Update 按钮、v1.3 面板→后台自动更新消息、v1.3 面板内「⚡ 自动更新」按钮
 ----------------------------------------------------------------
-汇总: PASS 23 / FAIL 0 / WARN 3  (共 26 项)
+汇总: PASS 24 / FAIL 0 / WARN 3  (共 27 项)
 结论: PASS（含 3 项 WARN 提示）
 ================================================================
 

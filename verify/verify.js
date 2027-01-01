@@ -1013,6 +1013,45 @@ function checkDomIds(popupJs, popupHtml) {
 }
 
 // ===========================================================================
+// 检查 D2：版本号一致性（popup 静态兜底文本 / 页面面板标题 ↔ manifest.version）
+// ===========================================================================
+function checkVersionConsistency(manifestVersion, popupHtml, popupJs, contentNocomment) {
+    const problems = [];
+    const ver = String(manifestVersion || '').trim();
+    if (!ver) {
+        add('D2', '版本号展示一致（popup / 页面面板 ↔ manifest.version）', WARN, 'manifest.version 为空，跳过');
+        return;
+    }
+    const escaped = ver.replace(/\./g, '\\.');
+    // 1) popup.html 里的静态兜底版本文本（把用户可见的版本号写死的做法必须与 manifest 同步；
+    //    推荐用 <span id="extVer"> 由 popup.js 在运行时以 chrome.runtime.getManifest().version 覆盖）
+    if (typeof popupHtml === 'string') {
+        const staticVers = [];
+        findAll(popupHtml, /v(\d+\.\d+(?:\.\d+)?)/gi).forEach(m => staticVers.push(m.text));
+        // 只校验出现在可见文本（非属性/注释）里的版本号
+        const visible = popupHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ');
+        const visVers = [];
+        findAll(visible, /v(\d+\.\d+(?:\.\d+)?)/gi).forEach(m => visVers.push(m.text));
+        const stale = visVers.filter(v => v.replace(/^v/i, '') !== ver);
+        if (stale.length) problems.push('popup.html 可见文本写死了旧版本号 ' + Array.from(new Set(stale)).join(', ') + '（manifest 为 v' + ver + '）');
+        if (typeof popupJs === 'string' && popupHtml.includes('id="extVer"')) {
+            // 有动态版本节点时，静态文本只是首帧兜底，仍可能与 manifest 不一致 → 由下方 popup.js 检查兜底
+            void staticVers;
+            if (!/getManifest\s*\(\s*\)/.test(popupJs)) problems.push('popup.html 含 #extVer，但 popup.js 未用 chrome.runtime.getManifest() 动态写入版本');
+        }
+    }
+    // 2) content.js 页面面板标题里的版本号（HAVEN MONITOR vX.Y.Z）
+    if (typeof contentNocomment === 'string') {
+        const m = contentNocomment.match(/HAVEN\s+MONITOR\s+v(\d+\.\d+(?:\.\d+)?)/i);
+        if (m && m[1] !== ver) problems.push('content.js 面板标题版本 v' + m[1] + ' 与 manifest v' + ver + ' 不一致');
+    }
+    // 3) popup.js 顶部注释 / CSS 头部注释不参与判定（注释不算展示）
+    if (problems.length) add('D2', '版本号展示一致（popup / 页面面板 ↔ manifest.version）', FAIL, problems.join('；'));
+    else if (new RegExp(escaped).test(ver)) add('D2', '版本号展示一致（popup / 页面面板 ↔ manifest.version）', PASS,
+        'manifest v' + ver + '；popup 动态读取 getManifest()；面板标题同步');
+}
+
+// ===========================================================================
 // 检查 E：性能回归静态规则（content.js）
 // ===========================================================================
 const DOM_WRITE_RE = new RegExp([
@@ -1449,6 +1488,9 @@ function main() {
 
         if (popupHtml === null) add('D1', 'popup.js 引用的 DOM id 均存在于 popup.html', FAIL, 'popup.html 不存在');
         else checkDomIds(popupJs, popupHtml);
+        let mfVer = '';
+        try { mfVer = (JSON.parse(read(path.join(TARGET, 'manifest.json')) || '{}').version) || ''; } catch (e) { mfVer = ''; }
+        checkVersionConsistency(mfVer, popupHtml, popupJs, ct.nocomment);
 
         const perf = checkPerf(contentText);
         checkRouteAndFsGuard(contentText);

@@ -10,10 +10,10 @@
 - 文件数: 9
 - 备注: 默认每次新浏览器会话全关（storage.session 复位）；每次使用检测 GitHub Release 新版本，页面小面板提示并可直接点 Update 下载 crx；面板骨架改 DOM API 构建
 
-## 1.3.0 — 2027-01-01 11:00
+## 1.3.0 — 2027-01-01 11:09
 - 版本: 1.3.0
 - 扩展ID: ehfaifmphgidjffemdoofienffiglepa
-- zip: PMVHavenAutoAssistant-v1.3.0.zip  (31438 B)  sha256 721492f0ff3281f8946d5a018802eee97e9d7e2725b7fb8ce3327a7f319f51ab
-- crx: PMVHavenAutoAssistant-v1.3.0.crx  (32009 B)  sha256 ee95009afecebaa3294a8d3ac39ddcb5a0c7a8331449a0a4ddca1f443b2f934f
+- zip: PMVHavenAutoAssistant-v1.3.0.zip  (31624 B)  sha256 0102f17a51ab2818ecd3c62decbdfddf72d78f2fb1aaffbfffa921b9d02d70f6
+- crx: PMVHavenAutoAssistant-v1.3.0.crx  (32195 B)  sha256 877ebf75a5cbf29b3d3686724b2ad6f416f9f1912bde8dc01c3483c49a1ae8fe
 - 文件数: 10
-- 备注: v1.3.0：完全自动更新（background.js Service Worker + scripts/updater.mjs 本地守护进程 127.0.0.1:47613；自动下载/原子替换插件目录/自动重载；守护进程不可用时降级下载 crx）；面板按钮改「⚡ 自动更新」
+- 备注: v1.3.0：完全自动更新（background.js Service Worker + scripts/updater.mjs 本地守护进程 127.0.0.1:47613；自动下载/原子替换插件目录/自动重载；守护进程不可用时降级下载 crx）；面板按钮改「⚡ 自动更新」；修复弹窗版本号写死 v1.2.0（改为运行时读 getManifest）；verify 新增 D2 版本一致性检查
