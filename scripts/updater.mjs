@@ -16,9 +16,14 @@
  *
  * 接口（仅监听 127.0.0.1）:
  *   GET /status   -> { ok, version, pendingReload, latest, lastCheck, extDir }
- *   GET /progress -> { ok, phase, percent, version, latest, updated, pendingReload, error }
+ *   GET /progress -> { ok, phase, percent, version, latest, updated, pendingReload, error,
+ *                      speed, downloaded, total, stall, sinceProgressMs }
  *                    phase: idle | checking | downloading | verifying | extracting | applying | done | uptodate | error
+ *                    speed: 实时下载速度（字节/秒，平滑值）；downloaded/total: 已下载/总字节；
+ *                    stall: true 表示超过 STALL_MS 没有新进度（疑似卡住，界面显示「重试」按钮）
  *   GET /check    -> 立即检查/应用一次（返回最终状态）
+ *   GET /retry    -> 强制重试：若当前检查已卡住（超过 STALL_MS 无进度）则放弃本次、重新发起；
+ *                    若没有卡住则直接再跑一次检查（返回最新状态）
  *   GET /health   -> { ok: true }
  *
  * 状态与日志: ~/.pmvhaven-updater/  （state.json / updater.log）
@@ -132,8 +137,8 @@ function listFiles(dir, base = dir, out = []) {
     return out;
 }
 
-async function download(url, dest, onProgress) {
-    const r = await fetch(url, { headers: { 'User-Agent': 'PMVHaven-Updater' } });
+async function download(url, dest, onProgress, signal) {
+    const r = await fetch(url, { headers: { 'User-Agent': 'PMVHaven-Updater' }, signal: signal });
     if (!r.ok) throw new Error('下载失败 HTTP ' + r.status + ' ' + url);
     const total = Number(r.headers.get('content-length') || 0);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -141,7 +146,7 @@ async function download(url, dest, onProgress) {
     let got = 0;
     const report = () => {
         if (typeof onProgress !== 'function') return;
-        onProgress(got, total);
+        try { onProgress(got, total); } catch (e) { /* 进度回调异常不影响下载 */ }
     };
     try {
         if (r.body && typeof r.body.getReader === 'function') {
@@ -201,6 +206,7 @@ function applyRelease(extDir, stagingDir, version, prevFiles) {
 }
 
 // ---------- 更新进度（供面板/弹窗进度条轮询） ----------
+const STALL_MS = 10000;   // 超过 10s 没有任何进度变化 → 判定「疑似卡住」（界面给「重试」按钮）
 const progress = {
     active: false,
     phase: 'idle',      // idle | checking | downloading | verifying | extracting | applying | done | uptodate | error
@@ -209,21 +215,56 @@ const progress = {
     latest: '',
     error: '',
     startedAt: 0,
-    finishedAt: 0
+    finishedAt: 0,
+    lastTickAt: 0,      // 最后一次「进度有变化」的时间（用于卡死检测）
+    speed: 0,           // 实时下载速度（字节/秒，指数平滑）
+    downloaded: 0,
+    total: 0
 };
+// 速度平滑：每次回调（约每块一次，块间隔可能很短）用 时间差 计算瞬时速度再做 EMA
+let speedLastAt = 0;
+let speedLastBytes = 0;
+function resetSpeed() {
+    progress.speed = 0;
+    progress.downloaded = 0;
+    progress.total = 0;
+    speedLastAt = 0;
+    speedLastBytes = 0;
+}
 function setProgress(phase, percent, extra) {
     progress.phase = phase;
     if (typeof percent === 'number') progress.percent = Math.max(0, Math.min(100, Math.round(percent)));
     if (extra && typeof extra === 'object') {
         for (const k of Object.keys(extra)) progress[k] = extra[k];
     }
+    progress.lastTickAt = Date.now();
     if (phase === 'done' || phase === 'uptodate' || phase === 'error') {
         progress.active = false;
         progress.finishedAt = Date.now();
     }
 }
+// 下载进度：计算实时速度（KB/s 还是 MB/s 由前端决定展示单位）
+function reportDownload(got, total, pct) {
+    const now = Date.now();
+    progress.downloaded = got;
+    progress.total = total;
+    if (speedLastAt && now > speedLastAt) {
+        const dt = (now - speedLastAt) / 1000;
+        const inst = Math.max(0, (got - speedLastBytes) / dt);
+        // EMA：新样本权重 0.4，避免单块抖动导致数字乱跳
+        progress.speed = progress.speed > 0 ? Math.round(progress.speed * 0.6 + inst * 0.4) : Math.round(inst);
+    } else {
+        progress.speed = 0;
+    }
+    speedLastAt = now;
+    speedLastBytes = got;
+    setProgress('downloading', pct, { speed: progress.speed, downloaded: got, total: total });
+}
 function progressView() {
     const st = readState();
+    const now = Date.now();
+    const activePhase = progress.phase !== 'idle' && progress.phase !== 'done' && progress.phase !== 'uptodate' && progress.phase !== 'error';
+    const since = progress.lastTickAt ? Math.max(0, now - progress.lastTickAt) : 0;
     return {
         ok: true,
         phase: progress.phase,
@@ -233,32 +274,58 @@ function progressView() {
         latest: progress.latest || st.latest || '',
         updated: progress.phase === 'done',
         pendingReload: !!st.pendingReload,
-        error: progress.error || ''
+        error: progress.error || '',
+        speed: progress.speed || 0,
+        downloaded: progress.downloaded || 0,
+        total: progress.total || 0,
+        sinceProgressMs: since,
+        stall: !!(activePhase && progress.lastTickAt && since > STALL_MS)
     };
 }
 
 let checking = false;
 let checkPromise = null;
+let checkSeq = 0;          // 每次检查的序号：/retry 会 +1 作废旧检查
+let activeAbort = null;    // 当前检查的 AbortController.abort（用于中断卡住的下载）
+// 强制重试：作废当前（卡住的）检查，重新发起一次。/retry 调用
+function forceRetry(extDir) {
+    const seq = ++checkSeq; // 旧检查发现 seq 不一致 → 立即放弃
+    try { if (activeAbort && typeof activeAbort.abort === 'function') activeAbort.abort(); } catch (e) { /* ignore */ }
+    checking = false;
+    checkPromise = null;
+    progress.error = '';
+    progress.speed = 0;
+    return checkOnce(extDir);
+}
 async function checkOnce(extDir) {
     // 并发互斥：已有检查在跑时等待它结束并返回最终 state（不能直接 return readState()，
     // 否则 /check 会拿到下载前的中间态 updated:false）
     if (checking && checkPromise) return checkPromise;
     checking = true;
-    checkPromise = doCheck(extDir);
+    const mySeq = checkSeq;
+    const p = doCheck(extDir, mySeq);
+    checkPromise = p;
     try {
-        return await checkPromise;
+        return await p;
     } finally {
-        checking = false;
-        checkPromise = null;
+        // 只有当前检查仍是「这一轮」时才清互斥（/retry 已经换新一轮了就不要乱清）
+        if (checkSeq === mySeq) {
+            checking = false;
+            checkPromise = null;
+        }
     }
 }
-async function doCheck(extDir) {
+async function doCheck(extDir, mySeq) {
+    // 被 /retry 作废的检查：在每个阶段点检查一次，发现 seq 变了就抛「已取消」
+    const cancelled = () => checkSeq !== mySeq;
     progress.active = true;
     progress.error = '';
     progress.startedAt = Date.now();
     progress.finishedAt = 0;
     setProgress('checking', 0, { latest: '', version: '' });
     const state0 = readState();
+    const ctrl = new AbortController();
+    activeAbort = ctrl;
     try {
         const local = diskVersion(extDir);
         progress.version = local;
@@ -282,12 +349,17 @@ async function doCheck(extDir) {
         const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pmv-updater-'));
         try {
             const zipPath = path.join(tmpRoot, 'pkg.zip');
+            resetSpeed();
             setProgress('downloading', 0, { version: local, latest: tag });
+            // 下载期间支持被 /retry 中断（abort → reader.read() 抛错 → 走 catch）
             const sz = await download(zipAsset.browser_download_url, zipPath, (got, total) => {
+                if (cancelled()) throw new Error('cancelled');
                 const pct = total > 0 ? Math.min(80, Math.round((got / total) * 80)) : 40;
-                setProgress('downloading', pct);
-            });
+                reportDownload(got, total, pct);
+            }, ctrl.signal);
+            if (cancelled()) throw new Error('cancelled');
             log(`下载 ${zipAsset.name} (${sz} B)`);
+            progress.speed = 0; // 下载结束，速度不再显示
             setProgress('verifying', 82);
             if (zipAsset.digest && /^sha256:/i.test(zipAsset.digest)) {
                 const want = zipAsset.digest.split(':')[1].toLowerCase();
@@ -317,13 +389,19 @@ async function doCheck(extDir) {
             try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* ignore */ }
         }
     } catch (e) {
+        if (cancelled()) {
+            log('检查已被重试作废（seq=' + mySeq + '）');
+            return readState();
+        }
         const msg = (e && e.message ? e.message : String(e));
         log('检查失败: ' + msg);
         progress.error = msg;
+        progress.speed = 0;
         setProgress('error', 100);
         return readState();
     } finally {
-        if (progress.phase !== 'done') progress.active = false;
+        if (activeAbort === ctrl) activeAbort = null;
+        if (progress.phase !== 'done' && checkSeq === mySeq) progress.active = false;
     }
 }
 
@@ -367,6 +445,21 @@ function startServer(extDir) {
                     log('扩展已重载，清除 pendingReload');
                 }
                 send(200, { ok: true });
+                return;
+            }
+            if (u.pathname === '/retry') {
+                // 强制重试：放弃卡住的检查、重新发起一次
+                await forceRetry(extDir);
+                const stR = readState();
+                const verR = diskVersion(extDir) || stR.version || '';
+                send(200, {
+                    ok: true,
+                    retried: true,
+                    version: verR,
+                    latest: stR.latest || '',
+                    updated: !!stR.pendingReload && stR.version === verR,
+                    pendingReload: !!stR.pendingReload && stR.version === verR
+                });
                 return;
             }
             if (u.pathname === '/check') {

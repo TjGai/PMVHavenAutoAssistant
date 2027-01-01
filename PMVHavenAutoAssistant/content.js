@@ -1,11 +1,16 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.5.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.5.1  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
  *   @match                           -> manifest.content_scripts.matches
  * 核心逻辑（全屏自动隐藏/恢复、虚拟全屏、跳过卡顿、禁止静音、禁止暂停、
  * 随机播放、循环播放、总开关与各子功能开关）保持不变。
+ *
+ * v1.5.1（进度条增强）：
+ *   - 进度条实时显示下载速度：≥1MB/s 显示「x.x MB/s」，以下显示「x.x KB/s」。
+ *   - 更新卡住（守护进程 10s 无进度）或失败时，更新行出现「🔄 重试」按钮 →
+ *     先请守护进程 /retry 放弃卡住的下载并重新发起，再重新走一遍更新流程。
  *
  * v1.5.0（类网游更新：界面内进度条 0→100% + 走完自动加载新版）：
  *   - 点「⬇ 立即更新」后，面板更新行出现进度条：下载 0→80% → 校验 82% → 解压 86%
@@ -102,7 +107,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.5.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.5.1';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -509,7 +514,8 @@
         updateBtn: null,
         updateCheckBtn: null,
         updateProgress: null,
-        updateBarFill: null
+        updateBarFill: null,
+        updateRetryBtn: null
     };
 
     function onPanelClick(e) {
@@ -517,6 +523,7 @@
         if (!id) return;
         if (id === 'btn-update') { triggerUpdate(); return; }
         if (id === 'btn-update-check') { manualCheckForUpdate(); return; }
+        if (id === 'btn-update-retry') { retryUpdate(); return; }
         if (id.indexOf('btn-') === 0) {
             const key = id.replace('btn-', '');
             if (LABELS[key]) saveSetting(key, !cache[key]);
@@ -627,8 +634,14 @@
         updateBarFill.setAttribute('data-role', 'updateBarFill');
         updateBarFill.setAttribute('style', 'height:100%; width:0%; background:linear-gradient(90deg,#3b82f6,#10b981); transition:width 0.25s ease;');
         updateProgress.appendChild(updateBarFill);
+        // v1.5.1：重试按钮（更新卡住 / 失败时出现）
+        const updateRetryBtn = document.createElement('button');
+        updateRetryBtn.id = 'btn-update-retry';
+        updateRetryBtn.setAttribute('style', 'display:none; margin-top:4px; width:100%; padding:5px 0; cursor:pointer; border-radius:4px; border:none; font-weight:bold; background:#f59e0b; color:#111; font-size:10px;');
+        updateRetryBtn.textContent = '🔄 重试';
         updateRow.appendChild(updateMsg);
         updateRow.appendChild(updateProgress);
+        updateRow.appendChild(updateRetryBtn);
         updateRow.appendChild(updateBtn);
         updateRow.appendChild(updateCheckBtn);
 
@@ -665,6 +678,7 @@
         ui.updateCheckBtn = updateCheckBtn;
         ui.updateProgress = updateProgress;
         ui.updateBarFill = updateBarFill;
+        ui.updateRetryBtn = updateRetryBtn;
         ui.btns = {};
         gridKeys.forEach(function (k) { ui.btns[k] = panel.querySelector('#btn-' + k); });
 
@@ -698,7 +712,7 @@
 
         const notifyMsg = currentNotification ? currentNotification.message : '';
         const notifyColor = currentNotification ? currentNotification.color : '';
-        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0') + '|' + (updateInfo.checking ? '1' : '0') + '|' + (updateInfo.checked ? '1' : '0') + '|' + (updateInfo.failed ? '1' : '0') + '|' + (updateInfo.progress ? (updateInfo.progress.percent + ':' + updateInfo.progress.phase) : '')) : '';
+        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0') + '|' + (updateInfo.checking ? '1' : '0') + '|' + (updateInfo.checked ? '1' : '0') + '|' + (updateInfo.failed ? '1' : '0') + '|' + (updateInfo.progress ? (updateInfo.progress.percent + ':' + updateInfo.progress.phase + ':' + (updateInfo.progress.speed || 0) + ':' + (updateInfo.progress.stall ? '1' : '0')) : '')) : '';
 
         const snapshot = [
             mode,
@@ -785,12 +799,17 @@
                     if (ui.updateBarFill.style.background !== barColor) ui.updateBarFill.style.background = barColor;
                 }
             }
+            // 重试按钮：更新卡住（stall）或失败（error）时显示
+            if (ui.updateRetryBtn) {
+                const showRetry = !!(prog && (prog.stall === true || prog.phase === 'error'));
+                ui.updateRetryBtn.style.display = showRetry ? '' : 'none';
+            }
             if (prog && prog.phase !== 'idle') {
                 // 更新中 / 完成 / 失败：进度条 + 阶段文案，隐藏「立即更新」按钮
                 ui.updateRow.style.display = '';
                 ui.updateMsg.style.display = '';
                 ui.updateMsg.textContent = updateProgressText(prog);
-                ui.updateMsg.style.color = prog.phase === 'done' ? '#10b981' : (prog.phase === 'error' ? '#ef4444' : '#fbbf24');
+                ui.updateMsg.style.color = prog.phase === 'done' ? '#10b981' : (prog.phase === 'error' || prog.stall ? '#f59e0b' : '#fbbf24');
                 ui.updateBtn.style.display = 'none';
                 if (ui.updateCheckBtn) ui.updateCheckBtn.style.display = 'none';
             } else if (updateInfo && updateInfo.hasUpdate) {
@@ -962,14 +981,29 @@
     let progressTimer = 0;
     let progressReqSeq = 0;
 
+    // v1.5.1：实时下载速度文案 —— 1MB/s 以上用 MB/s，以下用 KB/s
+    function formatSpeed(bytesPerSec) {
+        const n = Number(bytesPerSec) || 0;
+        if (n <= 0) return '';
+        if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB/s';
+        const kb = n / 1024;
+        return (kb >= 100 ? Math.round(kb) : kb.toFixed(1)) + ' KB/s';
+    }
+
     // 阶段文案（进度条下方的一行字）
     function updateProgressText(prog) {
         if (!prog) return '';
         const pct = Math.max(0, Math.min(100, prog.percent || 0));
         const v = prog.latest || (updateInfo && updateInfo.latest) || '';
+        if (prog.stall === true && prog.phase !== 'done' && prog.phase !== 'error') {
+            return '⚠️ 更新卡住了（已 ' + Math.round((prog.sinceProgressMs || 0) / 1000) + 's 无进度），点下方「重试」';
+        }
         switch (prog.phase) {
             case 'checking': return '⏳ 正在检查更新…';
-            case 'downloading': return '⬇ 正在下载 v' + v + ' ' + pct + '%';
+            case 'downloading': {
+                const sp = formatSpeed(prog.speed);
+                return '⬇ 正在下载 v' + v + ' ' + pct + '%' + (sp ? ' · ' + sp : '');
+            }
             case 'verifying': return '🔍 正在校验文件 ' + pct + '%';
             case 'extracting': return '📦 正在解压 ' + pct + '%';
             case 'applying': return '🧩 正在替换文件 ' + pct + '%';
@@ -994,6 +1028,11 @@
                 .then(function (p) {
                     if (seq !== progressReqSeq) return;
                     if (!p || !p.phase || p.phase === 'idle') return; // 守护进程还没开始，继续等
+                    // v1.5.1：本地也算一遍卡死（服务端 stall 可能还没到点，页面自己按 sinceProgressMs 判）
+                    if (p.phase !== 'done' && p.phase !== 'error' && p.phase !== 'uptodate') {
+                        const since = Number(p.sinceProgressMs) || 0;
+                        if (since > 10000) p.stall = true;
+                    }
                     if (updateInfo) {
                         updateInfo.progress = p;
                         if (p.phase === 'done') {
@@ -1017,7 +1056,7 @@
     function triggerUpdate() {
         if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
         updateInfo.downloading = true;
-        updateInfo.progress = { phase: 'checking', percent: 0, latest: updateInfo.latest, version: updateInfo.current, active: true, error: '' };
+        updateInfo.progress = { phase: 'checking', percent: 0, latest: updateInfo.latest, version: updateInfo.current, active: true, error: '', speed: 0, stall: false };
         refreshUI();
         showPanelNotification('正在更新到 v' + updateInfo.latest + '…', 'info');
         const seq = ++progressReqSeq;
@@ -1032,13 +1071,61 @@
                             // 进度条走到 100%：若轮询还没拿到 done，直接置为完成态
                             if (updateInfo) {
                                 updateInfo.hasUpdate = false;
-                                updateInfo.progress = { phase: 'done', percent: 100, latest: (r.version || updateInfo.latest), version: (r.version || updateInfo.latest), active: false, error: '' };
+                                updateInfo.progress = { phase: 'done', percent: 100, latest: (r.version || updateInfo.latest), version: (r.version || updateInfo.latest), active: false, error: '', speed: 0, stall: false };
                             }
                             stopProgressPoll();
                             refreshUI();
                             showPanelNotification('✅ 更新已应用 v' + (r.version || updateInfo.latest) + '，即将自动重载', 'success');
                         } else {
-                            if (updateInfo) updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false };
+                            if (updateInfo) updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
+                            stopProgressPoll();
+                            refreshUI();
+                            showPanelNotification('未取到可应用的新版本（latest: ' + (r.latest || '-') + '）', 'warning');
+                        }
+                        return;
+                    }
+                    stopProgressPoll();
+                    if (updateInfo) updateInfo.progress = null;
+                    downloadUpdateFallback();
+                });
+                return;
+            }
+        } catch (err) { /* 走降级路径 */ }
+        stopProgressPoll();
+        if (updateInfo) updateInfo.progress = null;
+        downloadUpdateFallback();
+    }
+
+    // v1.5.1：卡住/失败时的「重试」——先请守护进程 /retry 作废卡住的那次检查并重新发起，
+    // 再重新走一遍轮询 + sendMessage（后台 applyNow 会再 /check 一次，守护进程内部共享同一轮检查）
+    function retryUpdate() {
+        if (!updateInfo) return;
+        // 清掉卡住/失败的进度，回到「立即更新」进行中状态
+        updateInfo.hasUpdate = true;
+        updateInfo.downloading = true;
+        updateInfo.progress = { phase: 'checking', percent: 0, latest: updateInfo.latest, version: updateInfo.current, active: true, error: '', speed: 0, stall: false };
+        refreshUI();
+        showPanelNotification('正在重试更新到 v' + updateInfo.latest + '…', 'info');
+        const seq = ++progressReqSeq;
+        // 先通知守护进程强制重试（放弃卡住的下载）
+        fetch(DAEMON_BASE + '/retry', { cache: 'no-store' }).catch(function () { /* 守护进程不可用：靠后面的 sendMessage 走降级 */ });
+        startProgressPoll(seq);
+        try {
+            if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+                chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
+                    void chrome.runtime.lastError;
+                    if (r && r.ok) {
+                        if (updateInfo) updateInfo.downloading = false;
+                        if (r.updated || r.pendingReload) {
+                            if (updateInfo) {
+                                updateInfo.hasUpdate = false;
+                                updateInfo.progress = { phase: 'done', percent: 100, latest: (r.version || updateInfo.latest), version: (r.version || updateInfo.latest), active: false, error: '', speed: 0, stall: false };
+                            }
+                            stopProgressPoll();
+                            refreshUI();
+                            showPanelNotification('✅ 更新已应用 v' + (r.version || updateInfo.latest) + '，即将自动重载', 'success');
+                        } else {
+                            if (updateInfo) updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
                             stopProgressPoll();
                             refreshUI();
                             showPanelNotification('未取到可应用的新版本（latest: ' + (r.latest || '-') + '）', 'warning');

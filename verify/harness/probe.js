@@ -45,12 +45,14 @@
         runtime: {
             lastError: undefined,
             id: 'pmv-harness',
-            getManifest: function () { return { version: '1.5.0' }; },
+            getManifest: function () { return { version: '1.5.1' }; },
             // v1.3.0：模拟「面板 → 后台 SW」的自动更新消息；__fakeUpdateReply 可控制回复
             sendMessage: function (msg, cb) {
                 window.__sentMessages.push(msg);
                 var reply = window.__fakeUpdateReply;
-                setTimeout(function () { if (typeof cb === 'function') cb(reply); }, 0);
+                // v1.5.1：__fakeReplyDelay 可延后回复（不填=0ms 立即回复，与旧场景一致）
+                var dly = Number(window.__fakeReplyDelay) || 0;
+                setTimeout(function () { if (typeof cb === 'function') cb(reply); }, dly);
             }
         }
     };
@@ -78,13 +80,19 @@
     // __fakeProgressSeq 为数组时按次递增返回（模拟 0→40→80→100 的阶段推进）
     window.__fakeProgress = null;
     window.__progressCalls = 0;
+    window.__retryCalls = 0; // v1.5.1：/retry 请求计数
     window.fetch = function (url) {
         var u = String(url);
+        if (u.indexOf('127.0.0.1:47613/retry') >= 0) {
+            window.__retryCalls++;
+            return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ ok: true, retried: true }); } });
+        }
         if (u.indexOf('127.0.0.1:47613/progress') >= 0) {
             window.__progressCalls++;
             var fp = window.__fakeProgress;
+            var rel = window.__progressCalls - (Number(window.__fakeProgressBase) || 0);
             if (Array.isArray(fp)) {
-                var idx = Math.min(window.__progressCalls - 1, fp.length - 1);
+                var idx = Math.min(Math.max(0, rel - 1), fp.length - 1);
                 fp = fp[idx];
             }
             if (fp) {

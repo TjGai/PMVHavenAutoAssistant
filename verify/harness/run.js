@@ -551,17 +551,21 @@ const P = {
             var btn = document.getElementById('btn-update');
             if (!btn) { resolve({ btn: false }); return; }
             window.__fakeProgress = opts.progress || null;
-            window.__progressCalls = 0;
+            window.__progressCalls = 0; window.__fakeProgressBase = 0;
+            window.__fakeReplyDelay = opts.replyDelayMs || 0;
             var samples = [];
             var iv = setInterval(function () {
                 var p = document.getElementById('v-monitor-haven');
                 var bar = p ? p.querySelector('[data-role="updateBarFill"]') : null;
                 var prog = p ? p.querySelector('[data-role="updateProgress"]') : null;
                 var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
+                var rb = p ? p.querySelector('#btn-update-retry') : null;
                 samples.push({
                     w: bar ? bar.style.width : '',
                     barDisplay: prog ? getComputedStyle(prog).display : '',
-                    msg: msg ? msg.textContent : ''
+                    msg: msg ? msg.textContent : '',
+                    retryDisplay: rb ? getComputedStyle(rb).display : '',
+                    retryText: rb ? rb.textContent : ''
                 });
             }, 100);
             btn.click();
@@ -573,6 +577,7 @@ const P = {
                 var prog = p ? p.querySelector('[data-role="updateProgress"]') : null;
                 var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
                 var ub = p ? p.querySelector('#btn-update') : null;
+                var rb = p ? p.querySelector('#btn-update-retry') : null;
                 resolve({
                     btn: true,
                     sent: (window.__sentMessages || []).slice(),
@@ -582,10 +587,96 @@ const P = {
                     barDisplay: prog ? getComputedStyle(prog).display : null,
                     msg: msg ? msg.textContent : '',
                     updateBtnDisplay: ub ? getComputedStyle(ub).display : null,
+                    retryDisplay: rb ? getComputedStyle(rb).display : null,
+                    retryText: rb ? rb.textContent : '',
+                    retryCalls: window.__retryCalls || 0,
+                    sentCount: (window.__sentMessages || []).length,
                     progressCalls: window.__progressCalls || 0,
                     samples: samples
                 });
             }, opts.settleMs || 600);
+        });
+    },
+
+    // v1.5.1：读取修补后当前面板的更新行（不点击）—— 用于在 V8 卡死态/重试后取快照
+    readPanelUpdate: function readPanelUpdate() {
+        var p = document.getElementById('v-monitor-haven');
+        if (!p) return { panel: false };
+        var bar = p.querySelector('[data-role="updateBarFill"]');
+        var prog = p.querySelector('[data-role="updateProgress"]');
+        var msg = p.querySelector('[data-role="updateMsg"]');
+        var rb = p.querySelector('#btn-update-retry');
+        var ub = p.querySelector('#btn-update');
+        return {
+            panel: true,
+            barWidth: bar ? bar.style.width : '',
+            barDisplay: prog ? getComputedStyle(prog).display : '',
+            msg: msg ? msg.textContent : '',
+            retryDisplay: rb ? getComputedStyle(rb).display : '',
+            retryText: rb ? rb.textContent : '',
+            updateBtnDisplay: ub ? getComputedStyle(ub).display : '',
+            retryCalls: window.__retryCalls || 0,
+            sent: (window.__sentMessages || []).slice(),
+            progressCalls: window.__progressCalls || 0
+        };
+    },
+
+    // v1.5.1：让面板进入「下载卡住」状态（写入 __fakeProgress 后点「⬇ 立即更新」）
+    enterStall: function enterStall(opts) {
+        return new Promise(function (resolve) {
+            var p = document.getElementById('v-monitor-haven');
+            var b = p ? p.querySelector('#btn-update') : null;
+            if (!b) { resolve({ btn: false }); return; }
+            window.__fakeProgress = opts.progress || [];
+            window.__progressCalls = 0; window.__fakeProgressBase = 0;
+            window.__fakeUpdateReply = { ok: true, version: '1.6.0', latest: '1.6.0', updated: false };
+            window.__fakeReplyDelay = 60000; // 卡死场景：后台 ok 但迟迟不返回 → 进度停在 stall（不触发 crx 降级）
+            b.click();
+            setTimeout(function () {
+                var p2 = document.getElementById('v-monitor-haven');
+                var msg = p2 ? p2.querySelector('[data-role="updateMsg"]') : null;
+                var rb = p2 ? p2.querySelector('#btn-update-retry') : null;
+                var bar = p2 ? p2.querySelector('[data-role="updateBarFill"]') : null;
+                resolve({ clicked: true, msg: msg ? msg.textContent : '', retryDisplay: rb ? getComputedStyle(rb).display : '', retryText: rb ? rb.textContent : '', barWidth: bar ? bar.style.width : '' });
+            }, opts.settleMs || 1000);
+        });
+    },
+
+    // v1.5.1：点击「🔄 重试」（#btn-update-retry）→ 应请求 /retry 并重新发送 pmv_update_apply + 重新轮询 /progress
+    clickRetry: function clickRetry(opts) {
+        return new Promise(function (resolve) {
+            var btn = document.getElementById('btn-update-retry');
+            if (!btn) { resolve({ btn: false }); return; }
+            var beforeSent = (window.__sentMessages || []).length;
+            var beforeRetry = window.__retryCalls || 0;
+            var beforeProg = 0; // 口径：progressCalls 随后被清零，delta 即本次重试后的轮询次数
+            if (opts && opts.progress) { window.__fakeProgress = opts.progress; }
+            window.__progressCalls = 0; window.__fakeProgressBase = 0;
+            window.__fakeReplyDelay = (opts && opts.replyDelayMs) || 0;
+            if (opts && opts.reply) { window.__fakeUpdateReply = opts.reply; }
+            btn.click();
+            setTimeout(function () {
+                var p = document.getElementById('v-monitor-haven');
+                var bar = p ? p.querySelector('[data-role="updateBarFill"]') : null;
+                var prog = p ? p.querySelector('[data-role="updateProgress"]') : null;
+                var msg = p ? p.querySelector('[data-role="updateMsg"]') : null;
+                var rb = p ? p.querySelector('#btn-update-retry') : null;
+                var ub = p ? p.querySelector('#btn-update') : null;
+                resolve({
+                    btn: true,
+                    msg: msg ? msg.textContent : '',
+                    barWidth: bar ? bar.style.width : '',
+                    barDisplay: prog ? getComputedStyle(prog).display : '',
+                    retryDisplay: rb ? getComputedStyle(rb).display : '',
+                    updateBtnDisplay: ub ? getComputedStyle(ub).display : '',
+                    retryCalls: window.__retryCalls || 0,
+                    retryDelta: (window.__retryCalls || 0) - beforeRetry,
+                    sent: (window.__sentMessages || []).slice(),
+                    sentDelta: (window.__sentMessages || []).length - beforeSent,
+                    progressCalls: window.__progressCalls || 0,
+                    progressDelta: (window.__progressCalls || 0) - beforeProg
+                });
+            }, (opts && opts.settleMs) || 900);
         });
     },
 
@@ -1174,35 +1265,35 @@ async function main() {
             'panelDisplay:p?getComputedStyle(p).display:null};' +
             '})()');
         const allOff = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
-        addResult('V1', 'v1.4.1 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
+        addResult('V1', 'v1.5.1 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
             r.appeared && allOff && st.sessionFlag === true && st.masterBtns === 0 && st.masterText === false,
             '面板出现=' + r.appeared + '（' + r.ms + 'ms）；复位后 storage=' + JSON.stringify(st.store) +
             '；auto_master=' + st.masterKey + '；面板总开关按钮数=' + st.masterBtns + '；含「总开关」文案=' + st.masterText +
             '；session 旗标已写入=' + st.sessionFlag + '；面板 display=' + st.panelDisplay,
             { r: r, st: st });
 
-        // V2：把「远端最新版本」设为 1.5.0（高于当前 1.4.1），离开再进入 /playlists 触发 startEngine → checkForUpdate
+        // V2：把「远端最新版本」设为 1.6.0（高于当前 1.5.1），离开再进入 /playlists 触发 startEngine → checkForUpdate
         const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.6.0', settleMs: 1200 }), 20000);
-        addResult('V2', 'v1.5.0 更新检测：检测到远端新版本 v1.6.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
+        addResult('V2', 'v1.5.1 更新检测：检测到远端新版本 v1.6.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
             up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /发现新版本/.test(String(up.msg || '')) && /1\.6\.0/.test(String(up.msg || '')) && /立即更新/.test(String(up.btnText || '')),
             '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；立即更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
 
-        // V3（v1.5.0）：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 进度条 0→100%（下载/校验/解压/替换/完成）
+        // V3（v1.5.0/v1.5.1）：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 进度条 0→100%（下载/校验/解压/替换/完成）
         //   这里 __fakeProgress 让 /progress 返回「下载 40%」→ 多次轮询 → 结束后 sendMessage 回复 updated → 面板置 100% 完成态
         const cu = await cdp.evaluate(callPage(P.clickUpdate, {
             settleMs: 900,
             progress: [
-                { phase: 'downloading', percent: 40, latest: '1.6.0', version: '1.5.0', error: '' },
-                { phase: 'downloading', percent: 80, latest: '1.6.0', version: '1.5.0', error: '' },
-                { phase: 'verifying', percent: 82, latest: '1.6.0', version: '1.5.0', error: '' },
+                { phase: 'downloading', percent: 40, latest: '1.6.0', version: '1.5.1', error: '', speed: 2621440 },
+                { phase: 'downloading', percent: 80, latest: '1.6.0', version: '1.5.1', error: '', speed: 10800 },
+                { phase: 'verifying', percent: 82, latest: '1.6.0', version: '1.5.1', error: '' },
                 { phase: 'done', percent: 100, latest: '1.6.0', version: '1.6.0', error: '' }
             ]
         }), 10000);
         const sentApply = (cu.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
         const sawProgress = (cu.samples || []).some(function (s) { return /%/.test(String(s.msg || '')) || /%/.test(String(s.w || '')); });
         const barShown = cu.barDisplay !== 'none' || (cu.samples || []).some(function (s) { return s.barDisplay !== 'none'; });
-        addResult('V3', 'v1.5.0 全自动更新 + 进度条：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 面板出现进度条（轮询 /progress 显示百分比）→ 完成后 100% 并提示已应用',
+        addResult('V3', 'v1.5.1 全自动更新 + 进度条：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 面板出现进度条（轮询 /progress 显示百分比）→ 完成后 100% 并提示已应用',
             cu.btn === true && sentApply && sawProgress && barShown && (cu.progressCalls || 0) > 0 && /100%/.test(String(cu.barWidth || '')) && /更新完成|更新已应用/.test(String(cu.msg || '') + String(cu.notifyText || '')),
             '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；进度轮询次数=' + cu.progressCalls +
             '；进度条 display="' + cu.barDisplay + '" 最终宽度="' + cu.barWidth + '"；提示="' + cu.msg + '"；通知="' + cu.notifyText + '"；采样=' + JSON.stringify((cu.samples || []).slice(0, 6)),
@@ -1210,24 +1301,78 @@ async function main() {
 
         // V4（v1.4.1）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⬇ 立即更新」
         const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.6.1', settleMs: 900 }), 10000);
-        addResult('V4', 'v1.5.0 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.6.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
+        addResult('V4', 'v1.5.1 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.6.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
             mc.btn === true && mc.rowDisplay !== 'none' && /发现新版本/.test(String(mc.msg || '')) && /1\.6\.1/.test(String(mc.msg || '')) && /立即更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
             '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；立即更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
             mc);
 
         // V5（v1.4.1）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.4.1」，不出现立即更新按钮
-        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.0', settleMs: 900 }), 10000);
-        addResult('V5', 'v1.5.0 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
+        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.5.1', settleMs: 900 }), 10000);
+        addResult('V5', 'v1.5.1 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
             mc2.btn === true && /已是最新版本/.test(String(mc2.msg || '')) && mc2.updateBtnDisplay === 'none',
             '提示="' + mc2.msg + '"；立即更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
             mc2);
 
         // V6（v1.4.1）：断网/检测失败 → 按用户口径显示「✅ 已是最新版本」，不显示失败提示
         const mc3 = await cdp.evaluate(callPage(P.clickCheck, { latest: '', settleMs: 900 }), 10000);
-        addResult('V6', 'v1.5.0 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
+        addResult('V6', 'v1.5.1 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
             mc3.btn === true && /已是最新版本/.test(String(mc3.msg || '')) && !/失败/.test(String(mc3.msg || '')) && mc3.updateBtnDisplay === 'none',
             '提示="' + mc3.msg + '"；立即更新按钮 display="' + mc3.updateBtnDisplay + '"；通知="' + mc3.notifyText + '"',
             mc3);
+
+        // V7（v1.5.1）：进度条实时速度 —— 下载阶段文案带速度：≥1MB/s 用 MB/s，<1MB/s 用 KB/s
+        //   （V3 已经用 2.5MB/s → 「2.5 MB/s」，这里再用 10.5KB/s → 「10.5 KB/s」验证阈值切换）
+        const mc4 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.6.0', settleMs: 900 }), 10000);
+        const cu2 = await cdp.evaluate(callPage(P.clickUpdate, {
+            settleMs: 1700,
+            replyDelayMs: 2000,
+            progress: [
+                { phase: 'downloading', percent: 30, latest: '1.6.0', version: '1.5.1', error: '', speed: 10752 },
+                { phase: 'downloading', percent: 60, latest: '1.6.0', version: '1.5.1', error: '', speed: 10752 },
+                { phase: 'downloading', percent: 90, latest: '1.6.0', version: '1.5.1', error: '', speed: 3145728 },
+                { phase: 'verifying', percent: 82, latest: '1.6.0', version: '1.5.1', error: '' }
+            ]
+        }), 10000);
+        const v7samples = (cu2.samples || []).map(function (s) { return String(s.msg || ''); });
+        const sawKb = v7samples.some(function (m) { return /10\.5 KB\/s/.test(m); });
+        const sawMb = v7samples.some(function (m) { return /3\.0 MB\/s/.test(m); });
+        const sawPctSp = v7samples.some(function (m) { return /正在下载 v1\.6\.0 \d+% · /.test(m); });
+        addResult('V7', 'v1.5.1 进度条实时速度：下载阶段文案为「⬇ 正在下载 vX P% · 速度」；速度 <1MB/s 显示 KB/s（10.5 KB/s），≥1MB/s 显示 MB/s（3.0 MB/s）',
+            mc4.btn === true && sawKb && sawMb && sawPctSp,
+            '采样文案=' + JSON.stringify(v7samples.slice(0, 8)) + '；含 KB/s=' + sawKb + '；含 MB/s=' + sawMb + '；含「正在下载 … % · 」=' + sawPctSp,
+            cu2);
+
+        // V8（v1.5.1）：更新卡死（stall）→ 文案「⚠️ 更新卡住了…点下方「重试」」+ 出现「🔄 重试」按钮 →
+        //   点击重试 → 请求守护进程 /retry + 重新发送 pmv_update_apply + 重新轮询 /progress，按钮消失、回到进行中
+        const stuck = [
+            { phase: 'downloading', percent: 40, latest: '1.6.0', version: '1.5.1', error: '', speed: 0, stall: true, sinceProgressMs: 12000 }
+        ];
+        // 先清掉 V7 残留的「延迟回复」与轮询，避免 2s 后旧回复覆盖 stall 状态
+        await cdp.evaluate('(function(){ window.__fakeReplyDelay=0; window.__fakeUpdateReply={ok:true,version:"1.6.0",latest:"1.6.0",updated:true}; window.__fakeProgress=null; return 1; })()', 5000);
+        await sleep(1500);
+        const pre = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.6.0', settleMs: 900 }), 10000);
+        // 直接用「立即更新」进入，但 __fakeProgress 一直返回 stall（不会到 done）
+        const stallRes = await cdp.evaluate(callPage(P.enterStall, { progress: stuck, settleMs: 1000 }), 8000);
+        const st1 = await cdp.evaluate(callPage(P.readPanelUpdate, {}), 5000);
+        // 点「重试」：把 __fakeProgress 换成 done 序列（成功后按钮应消失、进度到 100%）
+        const rt = await cdp.evaluate(callPage(P.clickRetry, {
+            settleMs: 1200,
+            replyDelayMs: 2000,
+            resetProgress: true,
+            progress: [
+                { phase: 'downloading', percent: 50, latest: '1.6.0', version: '1.5.1', error: '', speed: 2097152 },
+                { phase: 'done', percent: 100, latest: '1.6.0', version: '1.6.0', error: '' }
+            ]
+        }), 10000);
+        const retrySentApply = (rt.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
+        addResult('V8', 'v1.5.1 卡死 → 重试：stall 时文案「⚠️ 更新卡住了（已 Ns 无进度）…」+ 出现「🔄 重试」按钮；点击后发出 /retry 请求并重新发送 pmv_update_apply、恢复轮询',
+            stallRes.clicked === true && st1.retryDisplay !== 'none' && /重试/.test(String(st1.retryText || '')) && /卡住/.test(String(st1.msg || '')) && rt.retryDelta >= 1 && retrySentApply && rt.progressDelta > 0,
+            '进入 stall 后：msg="' + st1.msg + '" retryDisplay="' + st1.retryDisplay + '" retryText="' + st1.retryText + '" 进度条="' + st1.barWidth + '"；' + 
+            '点击重试后：/retry 次数 +=' + rt.retryDelta + '，重新发送 pmv_update_apply=' + retrySentApply + '，/progress 轮询 +=' + rt.progressDelta +
+            '，最终 msg="' + rt.msg + '" retryDisplay="' + rt.retryDisplay + '" barWidth="' + rt.barWidth + '"',
+            { st1: st1, rt: rt });
+        // 还原 fake 回复，避免影响后续场景（本场景已到收尾）
+        await cdp.evaluate('(function(){ window.__fakeUpdateReply={ok:true,version:"1.6.0",latest:"1.6.0",updated:true}; window.__fakeReplyDelay=0; window.__fakeProgress=null; return 1; })()', 1000);
     }
 
     // ---- 收尾 ----
