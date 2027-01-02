@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.7.2  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.7.3  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -122,7 +122,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.7.2';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.7.3';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -327,7 +327,7 @@
         lastExitSignalAt = 0;
         lastFsStateChangeAt = 0;
         if (panel) { if (panel.style.display === 'none') panel.style.display = 'block'; }
-        if (fsStyleEl && !fsStyleEl.disabled) fsStyleEl.disabled = true;
+        if (isOwnFsStyle(fsStyleEl) && !fsStyleEl.disabled) fsStyleEl.disabled = true;
         lastFsStateChangeAt = Date.now();
         refreshUI();
         void source;
@@ -401,17 +401,39 @@
         } catch (err) { /* ignore */ }
     }
 
+    // v1.7.3：样式表归属标记 —— 只认我们自己创建的 style#auto-fullscreen-style。
+    // 旧 Tampermonkey 脚本也用同一个 id 且内容是它自己的 #v-target 规则；
+    // 如果误把它的 style 当我们的（或让它删掉我们的），video 不会真的全屏、面板还会被
+    // 误判成「全屏中」而一直隐藏，同时两边反复建/删同名 style 会造成整页闪烁。
+    const FS_STYLE_OWNER = 'data-pmv-fs-style';
+    function isOwnFsStyle(el) {
+        return !!(el && el.getAttribute && el.getAttribute(FS_STYLE_OWNER) === '1');
+    }
     function ensureFsStyle() {
-        if (fsStyleEl && fsStyleEl.isConnected) return fsStyleEl;
+        if (isOwnFsStyle(fsStyleEl) && fsStyleEl.isConnected) return fsStyleEl;
         let el = document.getElementById(CSS_ID);
-        if (!el) {
+        if (el && !isOwnFsStyle(el)) {
+            // 同名但不是我们的（旧脚本/站点）→ 清掉后换成我们自己的
+            try { if (el.parentNode) el.parentNode.removeChild(el); } catch (err) { /* ignore */ }
+            el = null;
+        }
+        if (!isOwnFsStyle(el)) {
             el = document.createElement('style');
             el.id = CSS_ID;
+            el.setAttribute(FS_STYLE_OWNER, '1');
             el.textContent = FS_CSS;
             (document.head || document.documentElement).appendChild(el);
         }
         fsStyleEl = el;
         return el;
+    }
+
+    // v1.7.3：面板是否该隐藏只看「视觉上真的在全屏」：
+    // 目标 video 仍在文档里 + 我们自己的样式表在位且没被禁用。
+    // 避免状态残留（video 被站点换掉/样式被外部删掉）时面板一直不显示。
+    function isFullscreenVisuallyActive() {
+        return !!(isPseudoFullscreenActive && fsVideo && fsVideo.isConnected &&
+            isOwnFsStyle(fsStyleEl) && fsStyleEl.isConnected && !fsStyleEl.disabled);
     }
 
     function isFsMarked(video) {
@@ -493,7 +515,11 @@
             if (isFsMarked(fsVideo)) { clearFsMark(fsVideo); changed = true; }
             fsVideo = null;
         }
-        const style = fsStyleEl || document.getElementById(CSS_ID);
+        // v1.7.3：只处理我们自己的样式表（不误用/误禁别人的同名 style）
+        const style = isOwnFsStyle(fsStyleEl) ? fsStyleEl : (function () {
+            const c = document.getElementById(CSS_ID);
+            return isOwnFsStyle(c) ? c : null;
+        })();
         if (style) {
             fsStyleEl = style;
             if (!style.disabled) { style.disabled = true; changed = true; }
@@ -729,7 +755,7 @@
         if (!routeActive) return; // 不在 /playlists 路由时不渲染面板
         if (!panel || !panel.parentNode) { createPanel(); if (!panel) return; }
 
-        if (isPseudoFullscreenActive) {
+        if (isFullscreenVisuallyActive()) {
             if (panel.style.display !== 'none') panel.style.display = 'none';
             return;
         }
@@ -1409,7 +1435,12 @@
         // v1.3.1：总开关已移除 —— 监控始终运行，子功能各自按开关生效
         refreshActiveVideo();
         const v = getVideo();
-        if (!v) return;
+        if (!v) {
+            // v1.7.3：全屏目标 video 已不在文档里（站点换页/换播放器/暂无播放器）→
+            // 收掉残留的全屏状态，让面板按 isFullscreenVisuallyActive() 恢复显示
+            if (isPseudoFullscreenActive && (!fsVideo || !fsVideo.isConnected)) removeVirtualFullscreen();
+            return;
+        }
 
         // 音量锁定：仅在偏离目标值时写一次（写入后 volumechange 再触发也不会重复写）
         if (s.sound && v.readyState > 0 && !v.paused) {
@@ -1444,13 +1475,18 @@
     // ==================== 轻量心跳（1s，只做内存/媒体属性判断） ====================
     function heartbeat() {
         if (!isCountdownActive) evaluateVideo();
-        if (panel) {
-            // v1.7.2：有别的脚本（例如旧 Tampermonkey 版）把同名面板插进来/把我们的面板挤掉 → 清掉并挂回我们的
-            const sameId = document.querySelectorAll('#v-monitor-haven');
-            if (sameId.length !== 1 || sameId[0] !== panel) {
-                purgeForeignPanels();
-                if (!panel.parentNode && document.body) {
-                    try { document.body.appendChild(panel); } catch (err) { /* ignore */ }
+        if (routeActive) {
+            // v1.7.3：面板被站点重渲染移出文档 / 被隐藏但其实并没有在全屏 → 立刻恢复显示
+            if (panel && !panel.parentNode) createPanel();
+            if (panel && panel.style.display === 'none' && !isFullscreenVisuallyActive()) refreshUI();
+            if (panel) {
+                // v1.7.2：有别的脚本（例如旧 Tampermonkey 版）把同名面板插进来/把我们的面板挤掉 → 清掉并挂回我们的
+                const sameId = document.querySelectorAll('#v-monitor-haven');
+                if (sameId.length !== 1 || sameId[0] !== panel) {
+                    purgeForeignPanels();
+                    if (!panel.parentNode && document.body) {
+                        try { document.body.appendChild(panel); } catch (err) { /* ignore */ }
+                    }
                 }
             }
         }
@@ -1495,7 +1531,7 @@
         domFlushTimer = null;
         lastDomFlushAt = Date.now();
         if (domDirty) { domDirty = false; invalidateButtonCache(); }
-        if (!panel) createPanel();
+        if (!panel || !panel.parentNode) createPanel();
         if (currentVideoElement && !currentVideoElement.isConnected) currentVideoElement = null;
         // 已有有效 video 时不再全页查找（多 video 的切换由 2.5s 的 refreshActiveVideo 兜底）
         if (currentVideoElement) return;
