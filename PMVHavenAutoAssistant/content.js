@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.7.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.7.1  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -122,7 +122,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.7.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.7.1';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断

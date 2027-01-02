@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.7.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.7.1)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
