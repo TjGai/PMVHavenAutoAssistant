@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.6.0)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.6.1)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
@@ -10,10 +10,11 @@
  *  - 首帧：HTML 先显示中性骨架（.wrap.is-loading），storage + 当前标签页都就绪后一次性淡入真实内容，避免默认态闪烁。
  *  - 写入：commit() 先乐观更新 state 并渲染，flushWrites() 串行、合并地落盘，快速连点不丢不乱。
  *  - 页面状态：tabs.onUpdated / tabs.onActivated / 窗口 focus 时刷新，不再只查一次。
- *  - openSite：初始化时绑定一次；按当前活动 tab 判断——已在播放列表页则重新加载，否则在当前标签页跳转（不新开标签）。
+ *  - openSite：初始化时绑定一次；按当前活动 tab 判断——已在播放列表页则重新加载，否则在新标签页打开（v1.6.1 起不再覆盖当前标签页）。
  *  - v1.5.0：点「⬇ 立即更新」→ 弹窗内进度条 0→100%（轮询守护进程 /progress）→ 走完自动重载扩展。
  *  - v1.5.1：进度条显示实时下载速度（MB/s 或 KB/s）；卡住/失败时出现「🔄 重试」按钮。
  *  - v1.6.0：页面右下角面板的更新操作逻辑与本弹窗完全对齐（同一套状态与文案）。
+ *  - v1.6.1：跳转播放列表页改为在新标签页打开，不再覆盖当前标签页。
  */
 (function () {
     'use strict';
@@ -579,14 +580,15 @@
         return { mode: 'other-page', text: '当前在 pmvhaven.com，请前往播放列表页（/playlists）', cls: 'warn' };
     }
 
+    // v1.6.1：跳转播放列表页改为「新标签页打开」，不再覆盖当前标签页
     function updateOpenSite(mode) {
-        let label = '在当前标签页打开播放列表页 →';
-        let title = '在当前标签页跳转到 ' + PLAYLIST_URL;
+        let label = '在新标签页打开播放列表页 →';
+        let title = '在新标签页打开 ' + PLAYLIST_URL;
         if (mode === 'ok') {
             label = '↻ 重新加载播放列表页';
             title = '重新加载当前标签页，让最新设置立即生效';
         } else if (mode === 'other-page') {
-            label = '前往播放列表页 →';
+            label = '在新标签页前往播放列表页 →';
         }
         el.openSite.textContent = label;
         el.openSite.setAttribute('title', title);
@@ -618,8 +620,9 @@
     }
 
     // ---------- 事件 ----------
+    // v1.6.1：普通点击也在新标签页打开播放列表页（不再用 tabs.update 覆盖当前标签页）
     function onOpenSite(ev) {
-        // 修饰键点击保留浏览器默认行为（新标签/新窗口打开），普通点击走当前标签页
+        // 修饰键点击保留浏览器默认行为（新标签/新窗口打开）
         if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
         ev.preventDefault();
         queryActiveTab().then(function (tab) {
@@ -627,18 +630,15 @@
             const tabId = tab && typeof tab.id === 'number' ? tab.id : undefined;
             try {
                 if (info.mode === 'ok' && tabId !== undefined) {
+                    // 当前标签页已经在播放列表页：仍是「重新加载当前页」让设置立即生效
                     setPageState('正在重新加载播放列表页…', '');
                     chrome.tabs.reload(tabId, {}, function () { void chrome.runtime.lastError; });
                     return;
                 }
-                setPageState('正在前往播放列表页…', '');
-                if (tabId !== undefined) {
-                    chrome.tabs.update(tabId, { url: PLAYLIST_URL }, function () { void chrome.runtime.lastError; });
-                } else {
-                    chrome.tabs.update({ url: PLAYLIST_URL }, function () { void chrome.runtime.lastError; });
-                }
+                setPageState('正在新标签页打开播放列表页…', '');
+                chrome.tabs.create({ url: PLAYLIST_URL }, function () { void chrome.runtime.lastError; });
             } catch (err) {
-                setPageState('无法操作当前标签页，请手动打开 ' + PLAYLIST_URL, 'warn');
+                setPageState('无法打开新标签页，请手动打开 ' + PLAYLIST_URL, 'warn');
             }
         });
     }

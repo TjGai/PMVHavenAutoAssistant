@@ -45,7 +45,7 @@
         runtime: {
             lastError: undefined,
             id: 'pmv-harness',
-            getManifest: function () { return { version: '1.6.0' }; },
+            getManifest: function () { return { version: '1.6.1' }; },
             // v1.3.0：模拟「面板 → 后台 SW」的自动更新消息；__fakeUpdateReply 可控制回复
             sendMessage: function (msg, cb) {
                 window.__sentMessages.push(msg);

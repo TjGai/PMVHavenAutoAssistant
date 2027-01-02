@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.6.0  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.6.1  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -11,6 +11,10 @@
  *   - 页面右下角面板的更新区与工具栏弹窗一致：检查按钮常驻（检查/更新中禁用），
  *     检查中/已应用/降级提示等状态文案与分支顺序一致，更新进行中不自动复查。
  *   - 点击「🔄 检查更新」会清掉旧的进度/已应用状态并立即显示「正在检查最新版本…」。
+ *
+ * v1.6.1（弹窗跳转播放列表页改新标签页）：
+ *   - 弹窗底部「打开播放列表页」链接改为新标签页打开（chrome.tabs.create），
+ *     不再覆盖当前标签页；已在播放列表页时仍为重新加载当前页。
  *
  * v1.5.1（进度条增强）：
  *   - 进度条实时显示下载速度：≥1MB/s 显示「x.x MB/s」，以下显示「x.x KB/s」。
@@ -112,7 +116,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.6.0';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.6.1';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
