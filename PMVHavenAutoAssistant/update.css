@@ -1,0 +1,27 @@
+/* PMV Haven | 自动更新窗口样式 (v1.7.0) */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #0b1220; color: #e5e7eb; font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+.wrap { padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 420px; }
+.head { display: flex; align-items: center; justify-content: space-between; }
+.logo { font-weight: 800; letter-spacing: 1px; font-size: 15px; color: #93c5fd; }
+.ver { font-size: 12px; color: #9ca3af; }
+.bar { height: 10px; border-radius: 999px; background: #1f2937; overflow: hidden; }
+.fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #10b981); transition: width .18s linear; }
+.fill.err { background: #ef4444; }
+.fill.done { background: #10b981; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.msg { font-size: 13px; color: #fbbf24; word-break: break-all; }
+.msg.ok { color: #10b981; }
+.msg.warn { color: #f59e0b; }
+.msg.err { color: #ef4444; }
+.pct { font-size: 13px; color: #9ca3af; font-variant-numeric: tabular-nums; }
+.hint { font-size: 12px; color: #6b7280; min-height: 16px; white-space: pre-wrap; }
+.actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 2px; }
+.btn { appearance: none; border: 1px solid #374151; background: #1f2937; color: #e5e7eb; border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+.btn:hover { background: #273244; }
+.btn:disabled { opacity: .55; cursor: default; }
+.btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+.btn.primary:hover { background: #1d4ed8; }
+.hide { display: none !important; }
+.foot { margin-top: 4px; font-size: 11px; color: #4b5563; line-height: 1.5; }

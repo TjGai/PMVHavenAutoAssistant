@@ -1,4 +1,4 @@
-/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.6.1)
+/* PMV Haven | 极致播放自动化助手 — 扩展弹窗控制面板 (v1.7.0)
  * 替代原 Tampermonkey 的 GM_registerMenuCommand 菜单。
  * 设置读写 chrome.storage.local，键名与 content.js 严格一致：auto_<key>。
  * v1.2.0：默认全部为 false（每次开启新浏览器会话默认全关），由 content.js 在
@@ -15,6 +15,8 @@
  *  - v1.5.1：进度条显示实时下载速度（MB/s 或 KB/s）；卡住/失败时出现「🔄 重试」按钮。
  *  - v1.6.0：页面右下角面板的更新操作逻辑与本弹窗完全对齐（同一套状态与文案）。
  *  - v1.6.1：跳转播放列表页改为在新标签页打开，不再覆盖当前标签页。
+ *  - v1.7.0：更新器集成进插件——不再轮询本机守护进程；点「立即更新」打开扩展自带的更新窗口，
+ *    进度从 chrome.storage.local 的 pmv_update_progress 读取；「重试」= 重新加载更新窗口。
  */
 (function () {
     'use strict';
@@ -240,7 +242,22 @@
     };
     let updateInFlight = false;
     let updateReqSeq = 0;
-    const DAEMON_BASE = 'http://127.0.0.1:47613';
+    // v1.7.0：更新由扩展自带的更新窗口完成，进度从 chrome.storage.local 的 pmv_update_progress 读取
+    const PROGRESS_KEY = 'pmv_update_progress';
+    function readStoredProgress() {
+        return new Promise(function (resolve) {
+            try {
+                if (chrome && chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.get(PROGRESS_KEY, function (it) {
+                        void chrome.runtime.lastError;
+                        resolve((it && it[PROGRESS_KEY]) || null);
+                    });
+                    return;
+                }
+            } catch (err) { /* ignore */ }
+            resolve(null);
+        });
+    }
     let progressTimer = 0;
     let progressSeq = 0;
 
@@ -283,6 +300,7 @@
         }
         switch (p.phase) {
             case 'checking': return '⏳ 正在检查更新…';
+            case 'auth': return '📁 请在更新窗口里点「选择更新目录」授权';
             case 'downloading': {
                 const sp = formatSpeed(p.speed);
                 return '⬇ 正在下载 v' + v + ' ' + pct + '%' + (sp ? ' · ' + sp : '');
@@ -381,7 +399,9 @@
         updateState.checking = true;
         updateState.failed = false;
         updateState.manualNote = '';
-        if (updateState.progress && updateState.progress.phase !== 'done') updateState.progress = null;
+        // v1.7.0：手动检查也清掉已完成的旧进度（与面板一致）
+        if (manual || (updateState.progress && updateState.progress.phase !== 'done')) updateState.progress = null;
+        if (manual) { updateState.applied = false; updateState.appliedVersion = ''; updateState.applying = false; }
         renderUpdate();
         let finished = false;
         let timer = 0;
@@ -422,9 +442,9 @@
             document.body.appendChild(a);
             a.click();
             setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
-            updateState.manualNote = '本地自动更新服务未运行：已下载 .crx，拖入 chrome://extensions 安装';
+            updateState.manualNote = '无法打开更新窗口：已下载 .crx，拖入 chrome://extensions 安装';
         } catch (err) {
-            updateState.manualNote = '本地自动更新服务未运行，请稍后重试';
+            updateState.manualNote = '无法打开更新窗口，请稍后重试';
         }
         updateState.applying = false;
         renderUpdate();
@@ -439,26 +459,28 @@
         stopProgressPoll();
         const tick = function () {
             if (seq !== progressSeq) { stopProgressPoll(); return; }
-            fetch(DAEMON_BASE + '/progress', { cache: 'no-store' })
-                .then(function (r) { return r && r.ok ? r.json() : null; })
+            readStoredProgress()
                 .then(function (p) {
                     if (seq !== progressSeq) return;
                     if (!p || !p.phase || p.phase === 'idle') return;
-                    if (p.phase !== 'done' && p.phase !== 'error' && p.phase !== 'uptodate') {
+                    if (p.phase !== 'done' && p.phase !== 'error' && p.phase !== 'uptodate' && p.phase !== 'auth' && p.phase !== 'checking') {
                         const since = Number(p.sinceProgressMs) || 0;
                         if (since > 10000) p.stall = true;
                     }
                     updateState.progress = p;
                     if (p.phase === 'done') {
                         updateState.hasUpdate = false;
+                        updateState.applying = false;
+                        updateState.applied = true;
+                        updateState.appliedVersion = p.latest || updateState.latest;
                         updateState.latest = p.latest || updateState.latest;
                     }
                     if (p.phase === 'error') updateState.applying = false;
                     renderUpdate();
-                    // uptodate 可能是上一次检查的残留（本次 /check 还没开始下载），不能停轮询
+                    // uptodate 可能是上一次检查的残留（本次更新还没开始下载），不能停轮询
                     if (p.phase === 'done' || p.phase === 'error') stopProgressPoll();
                 })
-                .catch(function () { /* 守护进程不可用：不打断，等 sendMessage 降级 */ });
+                .catch(function () { /* 读取失败：不打断，等下一轮 */ });
         };
         tick();
         progressTimer = setInterval(tick, 250);
@@ -474,26 +496,20 @@
         startProgressPoll(seq);
         try {
             if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
-                chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
+                chrome.runtime.sendMessage({ type: 'pmv_update_apply', target: updateState.latest || '' }, function (r) {
                     void chrome.runtime.lastError;
-                    updateState.applying = false;
+                    // v1.7.0：后台已打开扩展自带的更新窗口 → 保持 applying，进度由轮询 storage 驱动
+                    if (r && r.ok && r.started) return;
                     if (r && r.ok) {
-                        if (r.updated || r.pendingReload) {
-                            updateState.applied = true;
-                            updateState.appliedVersion = r.version || updateState.latest;
-                            updateState.hasUpdate = false;
-                            updateState.progress = { phase: 'done', percent: 100, latest: (r.version || updateState.latest), version: (r.version || updateState.latest), error: '', speed: 0, stall: false };
-                            stopProgressPoll();
-                            renderUpdate();
-                            return;
-                        }
-                        updateState.progress = { phase: 'error', percent: 100, latest: updateState.latest, error: '未取到可应用的新版本', speed: 0, stall: false };
+                        updateState.applying = false;
+                        updateState.progress = { phase: 'error', percent: 100, latest: updateState.latest, error: '更新窗口没有打开', speed: 0, stall: false };
                         stopProgressPoll();
-                        updateState.manualNote = '未取到可应用的新版本（latest: ' + ((r && r.latest) || '-') + '）';
+                        updateState.manualNote = '更新窗口没有打开，请再试一次';
                         renderUpdate();
                         return;
                     }
                     stopProgressPoll();
+                    updateState.applying = false;
                     updateState.progress = null;
                     downloadCrxFallback();
                 });
@@ -501,11 +517,13 @@
             }
         } catch (err) { /* 走降级路径 */ }
         stopProgressPoll();
+        updateState.applying = false;
         updateState.progress = null;
         downloadCrxFallback();
     }
 
-    // v1.5.1：卡住/失败时「重试」——请守护进程 /retry 作废卡住的那次检查并重新发起
+    // v1.7.0：卡住/失败时「重试」——让后台重新加载扩展自带的更新窗口（复用同一窗口），
+    // 进度仍由轮询 storage（pmv_update_progress）驱动
     function retryUpdate() {
         if (!updateState.hasUpdate && !updateState.progress) return;
         updateState.hasUpdate = true;
@@ -514,30 +532,22 @@
         updateState.progress = { phase: 'checking', percent: 0, latest: updateState.latest, version: getVersion(), error: '', speed: 0, stall: false };
         renderUpdate();
         const seq = ++progressSeq;
-        try { fetch(DAEMON_BASE + '/retry', { cache: 'no-store' }).catch(function () { /* ignore */ }); } catch (err) { /* ignore */ }
         startProgressPoll(seq);
         try {
             if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
-                chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
+                chrome.runtime.sendMessage({ type: 'pmv_update_apply', target: updateState.latest || '', retry: true }, function (r) {
                     void chrome.runtime.lastError;
-                    updateState.applying = false;
+                    if (r && r.ok && r.started) return;
                     if (r && r.ok) {
-                        if (r.updated || r.pendingReload) {
-                            updateState.applied = true;
-                            updateState.appliedVersion = r.version || updateState.latest;
-                            updateState.hasUpdate = false;
-                            updateState.progress = { phase: 'done', percent: 100, latest: (r.version || updateState.latest), version: (r.version || updateState.latest), error: '', speed: 0, stall: false };
-                            stopProgressPoll();
-                            renderUpdate();
-                            return;
-                        }
-                        updateState.progress = { phase: 'error', percent: 100, latest: updateState.latest, error: '未取到可应用的新版本', speed: 0, stall: false };
+                        updateState.applying = false;
+                        updateState.progress = { phase: 'error', percent: 100, latest: updateState.latest, error: '更新窗口没有打开', speed: 0, stall: false };
                         stopProgressPoll();
-                        updateState.manualNote = '未取到可应用的新版本（latest: ' + ((r && r.latest) || '-') + '）';
+                        updateState.manualNote = '更新窗口没有打开，请再试一次';
                         renderUpdate();
                         return;
                     }
                     stopProgressPoll();
+                    updateState.applying = false;
                     updateState.progress = null;
                     downloadCrxFallback();
                 });
@@ -545,6 +555,7 @@
             }
         } catch (err) { /* 走降级路径 */ }
         stopProgressPoll();
+        updateState.applying = false;
         updateState.progress = null;
         downloadCrxFallback();
     }

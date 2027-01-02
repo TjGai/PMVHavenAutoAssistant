@@ -22,6 +22,19 @@
                         Object.keys(defaults).forEach(function (k) { out[k] = defaults[k]; });
                     }
                     Object.keys(store).forEach(function (k) { out[k] = store[k]; });
+                    // v1.7.0：进度改由 chrome.storage.local['pmv_update_progress'] 提供（面板/弹窗每 250ms 读它）
+                    var wantsProgress = (typeof defaults === 'string' && defaults === 'pmv_update_progress') ||
+                        (Object.prototype.toString.call(defaults) === '[object Array]' && defaults.indexOf('pmv_update_progress') >= 0);
+                    if (wantsProgress) {
+                        window.__progressCalls = (window.__progressCalls || 0) + 1;
+                        var fp = window.__fakeProgress;
+                        var rel = window.__progressCalls - (Number(window.__fakeProgressBase) || 0);
+                        if (Array.isArray(fp)) {
+                            var idx = Math.min(Math.max(0, rel - 1), fp.length - 1);
+                            fp = fp[idx];
+                        }
+                        if (fp) out.pmv_update_progress = fp;
+                    }
                     setTimeout(function () { if (typeof cb === 'function') cb(out); }, 0);
                 },
                 set: function (patch, cb) {
@@ -45,10 +58,12 @@
         runtime: {
             lastError: undefined,
             id: 'pmv-harness',
-            getManifest: function () { return { version: '1.6.1' }; },
+            getManifest: function () { return { version: '1.7.0' }; },
             // v1.3.0：模拟「面板 → 后台 SW」的自动更新消息；__fakeUpdateReply 可控制回复
             sendMessage: function (msg, cb) {
                 window.__sentMessages.push(msg);
+                // v1.7.0：重试 = 重新发送带 retry:true 的 pmv_update_apply（不再有 /retry 请求）
+                if (msg && msg.retry) window.__retryCalls = (window.__retryCalls || 0) + 1;
                 var reply = window.__fakeUpdateReply;
                 // v1.5.1：__fakeReplyDelay 可延后回复（不填=0ms 立即回复，与旧场景一致）
                 var dly = Number(window.__fakeReplyDelay) || 0;
@@ -57,7 +72,7 @@
         }
     };
     window.__sentMessages = [];
-    window.__fakeUpdateReply = { ok: true, version: '1.7.0', latest: '1.7.0', updated: true };
+    window.__fakeUpdateReply = { ok: true, started: true, version: '1.8.0', latest: '1.8.0' };
 
     // v1.2.0：模拟 chrome.storage.session（随浏览器会话存在；默认「新会话」= 空）
     // 也 mock 掉外部网络请求，避免 content.js 的 GitHub 版本检测在验证环境里访问外网。
@@ -76,31 +91,15 @@
     };
     // fetch mock：默认返回「非 ok」（不触网）；window.__fakeLatest 可控制版本检测返回值
     window.__fakeLatest = '';
-    // v1.5.0：模拟本地守护进程 /progress（进度条轮询）；__fakeProgress 可控制返回内容
+    // v1.5.0：进度条轮询；__fakeProgress 可控制返回内容
     // __fakeProgressSeq 为数组时按次递增返回（模拟 0→40→80→100 的阶段推进）
+    // v1.7.0：进度来源改为 chrome.storage.local['pmv_update_progress']（见上面的 local.get），
+    //   不再有 127.0.0.1:47613 的 /progress 与 /retry 请求
     window.__fakeProgress = null;
     window.__progressCalls = 0;
-    window.__retryCalls = 0; // v1.5.1：/retry 请求计数
+    window.__retryCalls = 0; // v1.5.1：重试计数（v1.7.0 起统计带 retry:true 的 pmv_update_apply）
     window.fetch = function (url) {
         var u = String(url);
-        if (u.indexOf('127.0.0.1:47613/retry') >= 0) {
-            window.__retryCalls++;
-            return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ ok: true, retried: true }); } });
-        }
-        if (u.indexOf('127.0.0.1:47613/progress') >= 0) {
-            window.__progressCalls++;
-            var fp = window.__fakeProgress;
-            var rel = window.__progressCalls - (Number(window.__fakeProgressBase) || 0);
-            if (Array.isArray(fp)) {
-                var idx = Math.min(Math.max(0, rel - 1), fp.length - 1);
-                fp = fp[idx];
-            }
-            if (fp) {
-                var p = fp;
-                return Promise.resolve({ ok: true, json: function () { return Promise.resolve(p); } });
-            }
-            return Promise.resolve({ ok: false, json: function () { return Promise.resolve(null); } });
-        }
         var tag = (window.__fakeLatest || '').trim();
         if (u.indexOf('api.github.com') >= 0 && tag) {
             return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ tag_name: tag }); } });

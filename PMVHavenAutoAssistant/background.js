@@ -1,24 +1,22 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手 — v1.3.0 自动更新后台（Service Worker）
+ * PMV Haven | 极致播放自动化助手 — 自动更新后台 (Service Worker)  v1.7.0
  *
- * 与本地更新守护进程（scripts/updater.mjs，监听 127.0.0.1:47613）配合：
- *   1) 守护进程定时检查 GitHub Release；发现新版本就把插件目录原子替换为新文件。
- *   2) 本 SW 每分钟（chrome.alarms）询问守护进程 /status：pendingReload=true 且
- *      version 与当前 manifest 不一致 → chrome.runtime.reload() 载入新版。
- *      （未打包扩展的脚本只从 Chrome 已载入的内存副本运行，必须 runtime.reload
- *       才会读磁盘上的新文件；Chrome 不会因为文件变化自己重载。）
- *   3) 新版本首次启动：自动刷新已打开的 pmvhaven 标签页，让新的 content script 接管。
- *   4) 面板 Update 按钮 → sendMessage({type:'pmv_update_apply'}) → 守护进程立即检查并应用。
- *   5) 守护进程不存在时静默降级（面板的查询/手动下载逻辑保持原样）。
- *   6) v1.5.0：面板/弹窗直接轮询守护进程 /progress 显示 0→100% 进度条；
- *      扩展重载后调 /ack-reload 清掉 pendingReload 标记。
+ * v1.7.0：更新不再依赖任何本机 node 守护进程（原 127.0.0.1:47613 已移除）。
+ *   1) 面板/弹窗点「⬇ 立即更新」→ sendMessage({type:'pmv_update_apply', target})
+ *      → 本 SW 打开（或复用并重新加载）扩展自带的更新窗口 update.html。
+ *   2) update.html / update.js 在扩展页面里完成全部工作：查 GitHub Release →
+ *      下载 zip（流式 + 速度）→ CRC/解压 → 用用户授权过的目录句柄写回扩展目录 →
+ *      chrome.runtime.reload()。
+ *   3) 进度写在 chrome.storage.local / session 的 pmv_update_progress，
+ *      面板/弹窗直接读取显示（字段与原守护进程 /progress 一致）。
+ *   4) 新版本首次启动：自动刷新已打开的 pmvhaven 标签页，让新的 content script 接管。
  * ========================================================================= */
 (function () {
     'use strict';
 
-    const DAEMON = 'http://127.0.0.1:47613';
-    const ALARM = 'pmv_update_poll';
     const SEEN_KEY = 'pmv_applied_version';
+    const PROGRESS_KEY = 'pmv_update_progress';
+    const WIN_KEY = 'pmv_update_win';
     const SITE_URLS = ['https://pmvhaven.com/*', '*://*.pmvhaven.com/*'];
 
     function currentVersion() {
@@ -26,35 +24,6 @@
             const m = chrome.runtime.getManifest();
             return (m && m.version) ? String(m.version) : '';
         } catch (err) { return ''; }
-    }
-
-    function daemonGet(path, timeoutMs) {
-        return new Promise(function (resolve) {
-            let done = false;
-            const finish = function (v) { if (!done) { done = true; resolve(v); } };
-            try {
-                const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-                const timer = setTimeout(function () {
-                    if (ctrl) { try { ctrl.abort(); } catch (e) { /* ignore */ } }
-                    finish(null);
-                }, typeof timeoutMs === 'number' ? timeoutMs : 2500);
-                fetch(DAEMON + path, ctrl ? { cache: 'no-store', signal: ctrl.signal } : { cache: 'no-store' })
-                    .then(function (r) { return r && r.ok ? r.json() : null; })
-                    .then(function (j) { clearTimeout(timer); finish(j || null); })
-                    .catch(function () { clearTimeout(timer); finish(null); });
-            } catch (err) { finish(null); }
-        });
-    }
-
-    function ensureAlarm() {
-        try {
-            chrome.alarms.get(ALARM, function (a) {
-                void chrome.runtime.lastError;
-                if (!a) {
-                    chrome.alarms.create(ALARM, { periodInMinutes: 1, delayInMinutes: 0.1 });
-                }
-            });
-        } catch (err) { /* ignore */ }
     }
 
     // 新版本首次启动：刷新已打开的 pmvhaven 标签页（旧 content script 已随扩展重载失效）
@@ -86,60 +55,90 @@
         } catch (err) { /* ignore */ }
     }
 
-    // 询问守护进程：磁盘上是否已经写入了新版本且等待重载
-    function tryApply() {
-        const ver = currentVersion();
-        return daemonGet('/status').then(function (st) {
-            if (st && st.pendingReload && st.version && st.version !== ver) {
-                chrome.runtime.reload();
-                return true;
-            }
-            return false;
-        }).catch(function () { return false; });
+    // 把进度复位成「正在打开更新窗口」，避免面板/弹窗读到上一轮残留的 done/error
+    function resetProgress(target) {
+        try {
+            const payload = {
+                active: true, phase: 'checking', percent: 0,
+                version: currentVersion(), latest: String(target || '').replace(/^v/i, ''),
+                error: '', speed: 0, downloaded: 0, total: 0, stall: false, sinceProgressMs: 0, updatedAt: Date.now()
+            };
+            chrome.storage.local.set({ pmv_update_progress: payload });
+            if (chrome.storage.session) chrome.storage.session.set({ pmv_update_progress: payload });
+        } catch (err) { /* ignore */ }
     }
 
-    function applyNow() {
-        // v1.4.0：/check 会下载 + 解压 + 替换文件，超时放宽到 20s；且响应必须带回 updated/pendingReload
-        //（此前漏传导致面板/弹窗把「已应用」误判成「没取到新版本」）
-        // v1.5.0：/check 期间面板/弹窗会轮询 /progress 显示进度条（0→100%）；完成后自动重载扩展
-        return daemonGet('/check', 20000).then(function (res) {
-            if (!res) return { ok: false, reason: 'daemon-down' };
-            if (res.updated || res.pendingReload) {
-                // 文件已替换：短暂延迟后重载扩展（让 sendResponse 先回给面板/弹窗）
-                setTimeout(function () { try { chrome.runtime.reload(); } catch (e) { /* ignore */ } }, 400);
-                return { ok: true, updated: true, pendingReload: true, version: res.version || '', latest: res.latest || '' };
-            }
-            return { ok: true, updated: false, pendingReload: false, version: res.version || '', latest: res.latest || '', reason: 'not-updated' };
-        }).catch(function () { return { ok: false, reason: 'daemon-error' }; });
+    // 复用已打开的更新窗口（重新加载它的页面 = 重新跑一遍更新流程）
+    function reuseUpdateWindow(url) {
+        return new Promise(function (resolve) {
+            try {
+                const store = chrome.storage.session || chrome.storage.local;
+                store.get(WIN_KEY, function (it) {
+                    void chrome.runtime.lastError;
+                    const wid = it && it[WIN_KEY];
+                    if (!wid) { resolve(false); return; }
+                    try {
+                        chrome.windows.get(wid, { populate: true }, function (w) {
+                            void chrome.runtime.lastError;
+                            const tab = (w && w.tabs && w.tabs.length) ? w.tabs[0] : null;
+                            if (!tab || !tab.id) { resolve(false); return; }
+                            try {
+                                chrome.tabs.update(tab.id, { url: url, active: true }, function () {
+                                    void chrome.runtime.lastError;
+                                    try { chrome.windows.update(wid, { focused: true }); } catch (e) { /* ignore */ }
+                                    resolve(true);
+                                });
+                            } catch (e) { resolve(false); }
+                        });
+                    } catch (e) { resolve(false); }
+                });
+            } catch (e) { resolve(false); }
+        });
     }
 
-    // v1.5.0：通知守护进程「扩展已重载完成」→ 清除 pendingReload 标记
-    //（否则守护进程会一直认为有新版本待重载；面板重开后也能重新显示「已是最新版本」）
-    function ackReload() {
-        return daemonGet('/ack-reload', 2500).then(function (r) { return !!(r && r.ok); }).catch(function () { return false; });
+    function openUpdateWindow(target) {
+        const ver = String(target || '').replace(/^v/i, '');
+        let url = '';
+        try { url = chrome.runtime.getURL('update.html') + (ver ? ('?target=' + encodeURIComponent(ver)) : ''); } catch (e) {
+            return Promise.resolve({ ok: false, reason: 'open-failed' });
+        }
+        resetProgress(ver);
+        return reuseUpdateWindow(url).then(function (reused) {
+            if (reused) return { ok: true, started: true, reused: true, version: ver, latest: ver };
+            return new Promise(function (resolve) {
+                try {
+                    chrome.windows.create({ url: url, type: 'popup', width: 500, height: 340, focused: true }, function (w) {
+                        void chrome.runtime.lastError;
+                        if (!w) { resolve({ ok: false, reason: 'open-failed' }); return; }
+                        try {
+                            const store = chrome.storage.session || chrome.storage.local;
+                            store.set({ pmv_update_win: w.id });
+                        } catch (e) { /* ignore */ }
+                        resolve({ ok: true, started: true, version: ver, latest: ver });
+                    });
+                } catch (e) { resolve({ ok: false, reason: 'open-failed' }); }
+            });
+        });
     }
 
     try {
         chrome.runtime.onInstalled.addListener(function () {
-            ensureAlarm();
             refreshSiteTabsIfUpgraded();
-            ackReload(); // v1.5.0：扩展重载完成 → 清掉守护进程的 pendingReload
-            tryApply();
         });
-        chrome.runtime.onStartup.addListener(function () { ensureAlarm(); });
-        chrome.alarms.onAlarm.addListener(function (a) {
-            if (a && a.name === ALARM) tryApply();
+        chrome.runtime.onStartup.addListener(function () {
+            refreshSiteTabsIfUpgraded();
         });
         chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
-            if (!msg || msg.type !== 'pmv_update_apply') return false;
-            applyNow().then(function (r) { try { sendResponse(r); } catch (e) { /* ignore */ } });
-            return true; // 异步响应
+            if (!msg) return false;
+            if (msg.type === 'pmv_update_apply' || msg.type === 'pmv_update_retry') {
+                openUpdateWindow(msg.target || msg.latest || '').then(function (r) {
+                    try { sendResponse(r); } catch (e) { /* ignore */ }
+                });
+                return true; // 异步响应
+            }
+            return false;
         });
     } catch (err) { /* ignore */ }
 
-    // 每次 SW 唤醒（安装/启动/alarm/消息）都跑一遍轻量检查
-    ensureAlarm();
     refreshSiteTabsIfUpgraded();
-    ackReload();
-    tryApply();
 })();

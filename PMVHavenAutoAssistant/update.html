@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PMV Haven · 自动更新</title>
+<link rel="stylesheet" href="update.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <span class="logo">HAVEN UPDATER</span>
+    <span id="verLine" class="ver">当前版本 v-</span>
+  </div>
+
+  <div class="bar"><div id="barFill" class="fill"></div></div>
+  <div class="row">
+    <span id="msg" class="msg">准备中…</span>
+    <span id="pct" class="pct">0%</span>
+  </div>
+  <div id="hint" class="hint"></div>
+
+  <div class="actions">
+    <button id="btnAuth" class="btn primary hide">📁 选择更新目录</button>
+    <button id="btnRetry" class="btn hide">🔄 重试</button>
+    <button id="btnClose" class="btn">关闭</button>
+  </div>
+  <div id="foot" class="foot">更新文件由本扩展直接读写你授权的本地扩展目录，不依赖任何后台服务。</div>
+</div>
+<script src="update.js"></script>
+</body>
+</html>
