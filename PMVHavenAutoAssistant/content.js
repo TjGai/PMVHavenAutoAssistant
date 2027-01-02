@@ -1,11 +1,16 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.5.1  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.6.0  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
  *   @match                           -> manifest.content_scripts.matches
  * 核心逻辑（全屏自动隐藏/恢复、虚拟全屏、跳过卡顿、禁止静音、禁止暂停、
  * 随机播放、循环播放、总开关与各子功能开关）保持不变。
+ *
+ * v1.6.0（面板更新操作与弹窗完全对齐）：
+ *   - 页面右下角面板的更新区与工具栏弹窗一致：检查按钮常驻（检查/更新中禁用），
+ *     检查中/已应用/降级提示等状态文案与分支顺序一致，更新进行中不自动复查。
+ *   - 点击「🔄 检查更新」会清掉旧的进度/已应用状态并立即显示「正在检查最新版本…」。
  *
  * v1.5.1（进度条增强）：
  *   - 进度条实时显示下载速度：≥1MB/s 显示「x.x MB/s」，以下显示「x.x KB/s」。
@@ -107,7 +112,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.5.1';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.6.0';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -712,7 +717,7 @@
 
         const notifyMsg = currentNotification ? currentNotification.message : '';
         const notifyColor = currentNotification ? currentNotification.color : '';
-        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.downloading ? '1' : '0') + '|' + (updateInfo.checking ? '1' : '0') + '|' + (updateInfo.checked ? '1' : '0') + '|' + (updateInfo.failed ? '1' : '0') + '|' + (updateInfo.progress ? (updateInfo.progress.percent + ':' + updateInfo.progress.phase + ':' + (updateInfo.progress.speed || 0) + ':' + (updateInfo.progress.stall ? '1' : '0')) : '')) : '';
+        const updateState = updateInfo ? (updateInfo.latest + '|' + (updateInfo.hasUpdate ? '1' : '0') + '|' + (updateInfo.applying ? '1' : '0') + '|' + (updateInfo.checking ? '1' : '0') + '|' + (updateInfo.checked ? '1' : '0') + '|' + (updateInfo.failed ? '1' : '0') + '|' + (updateInfo.applied ? '1' : '0') + '|' + (updateInfo.appliedVersion || '') + '|' + (updateInfo.manualNote || '') + '|' + (updateInfo.progress ? (updateInfo.progress.percent + ':' + updateInfo.progress.phase + ':' + (updateInfo.progress.speed || 0) + ':' + (updateInfo.progress.stall ? '1' : '0')) : '')) : '';
 
         const snapshot = [
             mode,
@@ -773,22 +778,16 @@
             ui.notify.textContent = '';
         }
 
-        // ---- 更新提示行（仅页面小面板内显示；v1.4.1：发现新版本→「立即更新」；无更新/断网→已是最新版本；检查按钮常驻） ----
-        // v1.5.0：点「⬇ 立即更新」后 → 进度条 0→100%（下载/校验/解压/替换/完成），走完自动重载扩展
+        // ---- 更新提示行（v1.6.0：与工具栏弹窗完全一致的更新操作逻辑与文案） ----
+        // 分支顺序：进度条阶段 → 已应用 → 更新中 → 检查中 → 降级提示 → 发现新版本 → 已是最新
         if (ui.updateRow) {
+            const cur = (updateInfo && updateInfo.current) || currentVersion();
             const checking = !!(updateInfo && updateInfo.checking);
+            const applying = !!(updateInfo && updateInfo.applying);
+            const applied = !!(updateInfo && updateInfo.applied);
             const prog = (updateInfo && updateInfo.progress) ? updateInfo.progress : null;
-            // 检查更新按钮：常驻显示（检查中禁用 + 文案变化）
-            if (ui.updateCheckBtn) {
-                ui.updateCheckBtn.style.display = '';
-                const checkText = checking ? '⏳ 检查中...' : '🔄 检查更新';
-                if (ui.updateCheckBtn.textContent !== checkText) ui.updateCheckBtn.textContent = checkText;
-                ui.updateCheckBtn.disabled = checking;
-                ui.updateCheckBtn.style.opacity = checking ? '0.6' : '0.95';
-                ui.updateCheckBtn.style.cursor = checking ? 'default' : 'pointer';
-            }
+            const showProg = !!(prog && prog.phase && prog.phase !== 'idle');
             // 进度条：仅在更新进行中/完成时显示
-            const showProg = !!(prog && prog.phase !== 'idle');
             if (ui.updateProgress) {
                 ui.updateProgress.style.display = showProg ? '' : 'none';
                 if (showProg) {
@@ -804,44 +803,54 @@
                 const showRetry = !!(prog && (prog.stall === true || prog.phase === 'error'));
                 ui.updateRetryBtn.style.display = showRetry ? '' : 'none';
             }
-            if (prog && prog.phase !== 'idle') {
-                // 更新中 / 完成 / 失败：进度条 + 阶段文案，隐藏「立即更新」按钮
-                ui.updateRow.style.display = '';
-                ui.updateMsg.style.display = '';
-                ui.updateMsg.textContent = updateProgressText(prog);
-                ui.updateMsg.style.color = prog.phase === 'done' ? '#10b981' : (prog.phase === 'error' || prog.stall ? '#f59e0b' : '#fbbf24');
-                ui.updateBtn.style.display = 'none';
-                if (ui.updateCheckBtn) ui.updateCheckBtn.style.display = 'none';
-            } else if (updateInfo && updateInfo.hasUpdate) {
-                ui.updateRow.style.display = '';
-                const msg1 = '🆕 发现新版本 v' + updateInfo.latest + '（当前 v' + updateInfo.current + '）';
-                if (ui.updateMsg.textContent !== msg1) ui.updateMsg.textContent = msg1;
-                ui.updateMsg.style.color = '#fbbf24';
-                ui.updateMsg.style.display = '';
-                ui.updateBtn.style.display = '';
-                const btnText = updateInfo.downloading ? '⏳ 更新中...' : '⬇ 立即更新';
-                if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
-                ui.updateBtn.style.opacity = updateInfo.downloading ? '0.6' : '1';
+            // 提示文案（与弹窗 renderUpdate 一致）
+            ui.updateRow.style.display = '';
+            let msgText = '当前版本 v' + cur;
+            let msgColor = '#9ca3af';
+            if (showProg) {
+                msgText = updateProgressText(prog);
+                msgColor = prog.phase === 'done' ? '#10b981' : (prog.phase === 'error' || prog.stall ? '#f59e0b' : '#fbbf24');
+            } else if (applied) {
+                msgText = '✅ 更新已应用 v' + (updateInfo.appliedVersion || updateInfo.latest) + '，即将自动重载';
+                msgColor = '#10b981';
+            } else if (applying) {
+                msgText = '⏳ 正在自动更新到 v' + updateInfo.latest + '…';
+                msgColor = '#10b981';
             } else if (checking) {
-                ui.updateRow.style.display = '';
-                const msg3 = '正在检查最新版本…';
-                if (ui.updateMsg.textContent !== msg3) ui.updateMsg.textContent = msg3;
-                ui.updateMsg.style.color = '#9ca3af';
-                ui.updateMsg.style.display = '';
-                ui.updateBtn.style.display = 'none';
+                msgText = '正在检查最新版本…';
+                msgColor = '#9ca3af';
+            } else if (updateInfo && updateInfo.manualNote) {
+                msgText = updateInfo.manualNote;
+                msgColor = '#f59e0b';
+            } else if (updateInfo && updateInfo.hasUpdate) {
+                msgText = '🆕 发现新版本 v' + updateInfo.latest;
+                msgColor = '#fbbf24';
             } else if (updateInfo && updateInfo.checked) {
                 // v1.4.1：无论「确实是最新」还是「断网/失败检测不到」，都只显示「已是最新版本」，不显示失败提示
-                ui.updateRow.style.display = '';
-                const msg2 = '✅ 已是最新版本 v' + updateInfo.current;
-                if (ui.updateMsg.textContent !== msg2) ui.updateMsg.textContent = msg2;
-                ui.updateMsg.style.color = '#9ca3af';
-                ui.updateMsg.style.display = '';
-                ui.updateBtn.style.display = 'none';
-            } else {
-                // 还没检查过：只展示「检查更新」按钮（不显示空提示文本）
-                ui.updateRow.style.display = '';
-                ui.updateMsg.style.display = 'none';
-                ui.updateBtn.style.display = 'none';
+                msgText = '✅ 已是最新版本 v' + cur;
+                msgColor = '#9ca3af';
+            }
+            ui.updateMsg.style.display = '';
+            if (ui.updateMsg.textContent !== msgText) ui.updateMsg.textContent = msgText;
+            ui.updateMsg.style.color = msgColor;
+            // 检查更新按钮：常驻显示（检查中/更新中禁用 + 文案变化），与弹窗一致
+            if (ui.updateCheckBtn) {
+                ui.updateCheckBtn.style.display = '';
+                const busy = checking || applying;
+                const checkText = checking ? '⏳ 检查中...' : '🔄 检查更新';
+                if (ui.updateCheckBtn.textContent !== checkText) ui.updateCheckBtn.textContent = checkText;
+                ui.updateCheckBtn.disabled = busy;
+                ui.updateCheckBtn.style.opacity = busy ? '0.6' : '0.95';
+                ui.updateCheckBtn.style.cursor = busy ? 'default' : 'pointer';
+            }
+            // 立即更新按钮：有新版本且未在更新/未已应用时显示，与弹窗一致
+            if (ui.updateBtn) {
+                const showApply = !!(updateInfo && updateInfo.hasUpdate && !applying && !applied);
+                ui.updateBtn.style.display = showApply ? '' : 'none';
+                const btnText = applying ? '⏳ 更新中...' : '⬇ 立即更新';
+                if (ui.updateBtn.textContent !== btnText) ui.updateBtn.textContent = btnText;
+                ui.updateBtn.disabled = applying || applied;
+                ui.updateBtn.style.opacity = (applying || applied) ? '0.6' : '1';
             }
         }
     }
@@ -866,7 +875,7 @@
     // 守护进程未安装/未运行时降级为下载 .crx 由用户手动拖入扩展页。
     // v1.3.1 另加「🔄 检查更新」按钮：任何时候都能手动拉一次最新版本（点击后若有新版本随即出现「立即更新」）。
     // v1.4.1：不弹通知；断网/检测失败按「已是最新版本」显示；更新按钮改叫「⬇ 立即更新」。
-    let updateInfo = null;      // { checked, hasUpdate, latest, current, url, downloading, checking, manual }
+    let updateInfo = null;      // v1.6.0：与弹窗 updateState 对齐，字段 { checked, hasUpdate, latest, current, url, applying, applied, appliedVersion, checking, failed, manualNote, progress, checkedAt }
     let lastUpdateCheckAt = 0;
     let updateCheckInFlight = false;
     let updateReqSeq = 0;      // v1.3.2：手动检查可作废 in-flight 的自动检测，保证「点一下必定有反馈」
@@ -897,6 +906,8 @@
         const now = Date.now();
         // v1.3.2：自动检测仍互斥；手动点击不受 in-flight 阻塞（作废旧请求，重新发起），保证点了必有反馈
         if (!manual && updateCheckInFlight) return;
+        // v1.6.0：更新进行中（applying/applied）不自动复查，避免打断进度条（手动检查仍可作废重来）
+        if (!manual && updateInfo && (updateInfo.applying || updateInfo.applied)) return;
         // 每次使用（引擎启动时传 force=true）都要检测一次；周期复查（heartbeat 内）按 5 分钟节流
         if (!force && !manual && updateInfo && now - lastUpdateCheckAt < config.updateCheckInterval) return;
         updateCheckInFlight = true;
@@ -904,11 +915,21 @@
         const current = currentVersion();
         const isManual = !!manual;
         const seq = ++updateReqSeq;
-        if (isManual) {
-            if (!updateInfo) updateInfo = { checked: false, hasUpdate: false, latest: current, current: current, url: '', downloading: false };
-            updateInfo.checking = true;
-            refreshUI();
+        // v1.6.0：与弹窗一致 —— 任何一次检查（自动/手动）都立即进入「正在检查最新版本…」，
+        // 清掉降级提示与未完成的旧进度（已完成的进度保留）
+        if (!updateInfo) {
+            updateInfo = {
+                checked: false, hasUpdate: false, latest: current, current: current, url: '',
+                applying: false, applied: false, appliedVersion: '', checking: false,
+                failed: false, manualNote: '', progress: null, checkedAt: 0
+            };
         }
+        updateInfo.current = current;
+        updateInfo.checking = true;
+        updateInfo.failed = false;
+        updateInfo.manualNote = '';
+        if (updateInfo.progress && updateInfo.progress.phase !== 'done') updateInfo.progress = null;
+        refreshUI();
         let finished = false;
         let timeoutId = 0;
         const finish = function (latest, hasUpdate, failed) {
@@ -918,13 +939,17 @@
             updateCheckInFlight = false;
             updateInfo = {
                 checked: true,
-                hasUpdate: !!hasUpdate,
-                latest: latest || current,
+                hasUpdate: !failed && !!hasUpdate,
+                latest: (latest || '').replace(/^v/i, '') || current,
                 current: current,
-                url: hasUpdate ? (REPO_RELEASE_DOWNLOAD + String(latest).replace(/^v/i, '') + '/' + RELEASE_ASSET_PREFIX + String(latest).replace(/^v/i, '') + '.crx') : '',
-                downloading: false,
+                url: (hasUpdate && !failed) ? (REPO_RELEASE_DOWNLOAD + String(latest).replace(/^v/i, '') + '/' + RELEASE_ASSET_PREFIX + String(latest).replace(/^v/i, '') + '.crx') : '',
+                applying: false,
+                applied: false,
+                appliedVersion: '',
                 checking: false,
                 failed: !!failed,
+                manualNote: '',
+                progress: null,
                 checkedAt: Date.now()
             };
             refreshUI();
@@ -953,23 +978,25 @@
     }
 
     // 降级路径（v1.2 行为）：后台无响应 / 守护进程未运行时，下载 .crx 由用户手动安装
+    // v1.6.0：与弹窗一致 —— 用更新行里的 manualNote 说明结果，不再弹面板通知条
     function downloadUpdateFallback() {
-        const url = updateInfo && updateInfo.url;
-        if (!url) { if (updateInfo) updateInfo.downloading = false; refreshUI(); return; }
-        showPanelNotification('正在下载 v' + updateInfo.latest + '，完成后请拖入扩展页安装', 'info');
+        const latest = updateInfo && updateInfo.latest;
+        if (!latest) return;
+        const url = (updateInfo && updateInfo.url) || (REPO_RELEASE_DOWNLOAD + String(latest).replace(/^v/i, '') + '/' + RELEASE_ASSET_PREFIX + String(latest).replace(/^v/i, '') + '.crx');
         try {
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'PMVHavenAutoAssistant-v' + updateInfo.latest + '.crx';
+            a.download = 'PMVHavenAutoAssistant-v' + latest + '.crx';
             a.style.display = 'none';
             document.body.appendChild(a);
             a.click();
-            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 2000);
-        } catch (err) { /* ignore */ }
-        setTimeout(function () {
-            if (updateInfo) { updateInfo.downloading = false; refreshUI(); }
-            showPanelNotification('本地自动更新服务未运行：已下载更新包，解压/拖入 chrome://extensions 即可升级', 'warning');
-        }, 1500);
+            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
+            updateInfo.manualNote = '本地自动更新服务未运行：已下载 .crx，拖入 chrome://extensions 安装';
+        } catch (err) {
+            updateInfo.manualNote = '本地自动更新服务未运行，请稍后重试';
+        }
+        updateInfo.applying = false;
+        refreshUI();
     }
 
     // v1.3.0：完全自动更新。先请后台 SW 通知本地守护进程下载并替换插件目录文件，
@@ -1037,10 +1064,10 @@
                         updateInfo.progress = p;
                         if (p.phase === 'done') {
                             updateInfo.hasUpdate = false;
-                            updateInfo.downloading = false;
+                            updateInfo.applying = false;
                             updateInfo.latest = p.latest || updateInfo.latest;
                         }
-                        if (p.phase === 'error') updateInfo.downloading = false;
+                        if (p.phase === 'error') updateInfo.applying = false;
                         refreshUI();
                     }
                     // 注意：/check 刚发出时守护进程可能还停留在上一次的 uptodate（本次下载尚未开始），
@@ -1054,11 +1081,13 @@
     }
 
     function triggerUpdate() {
-        if (!updateInfo || !updateInfo.hasUpdate || updateInfo.downloading) return;
-        updateInfo.downloading = true;
+        // v1.6.0：与弹窗 applyUpdate 一致 —— 已在更新中/已应用则不再触发
+        if (!updateInfo || !updateInfo.hasUpdate || updateInfo.applying || updateInfo.applied) return;
+        updateInfo.applying = true;
+        updateInfo.applied = false;
+        updateInfo.manualNote = '';
         updateInfo.progress = { phase: 'checking', percent: 0, latest: updateInfo.latest, version: updateInfo.current, active: true, error: '', speed: 0, stall: false };
         refreshUI();
-        showPanelNotification('正在更新到 v' + updateInfo.latest + '…', 'info');
         const seq = ++progressReqSeq;
         startProgressPoll(seq);
         try {
@@ -1066,21 +1095,24 @@
                 chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
                     void chrome.runtime.lastError;
                     if (r && r.ok) {
-                        if (updateInfo) updateInfo.downloading = false;
+                        if (updateInfo) updateInfo.applying = false;
                         if (r.updated || r.pendingReload) {
-                            // 进度条走到 100%：若轮询还没拿到 done，直接置为完成态
+                            // 进度条走到 100%：若轮询还没拿到 done，直接置为完成态（与弹窗一致：显示「即将自动重载」）
                             if (updateInfo) {
                                 updateInfo.hasUpdate = false;
+                                updateInfo.applied = true;
+                                updateInfo.appliedVersion = r.version || updateInfo.latest;
                                 updateInfo.progress = { phase: 'done', percent: 100, latest: (r.version || updateInfo.latest), version: (r.version || updateInfo.latest), active: false, error: '', speed: 0, stall: false };
                             }
                             stopProgressPoll();
                             refreshUI();
-                            showPanelNotification('✅ 更新已应用 v' + (r.version || updateInfo.latest) + '，即将自动重载', 'success');
                         } else {
-                            if (updateInfo) updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
+                            if (updateInfo) {
+                                updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
+                                updateInfo.manualNote = '未取到可应用的新版本（latest: ' + ((r && r.latest) || '-') + '）';
+                            }
                             stopProgressPoll();
                             refreshUI();
-                            showPanelNotification('未取到可应用的新版本（latest: ' + (r.latest || '-') + '）', 'warning');
                         }
                         return;
                     }
@@ -1099,36 +1131,40 @@
     // v1.5.1：卡住/失败时的「重试」——先请守护进程 /retry 作废卡住的那次检查并重新发起，
     // 再重新走一遍轮询 + sendMessage（后台 applyNow 会再 /check 一次，守护进程内部共享同一轮检查）
     function retryUpdate() {
-        if (!updateInfo) return;
-        // 清掉卡住/失败的进度，回到「立即更新」进行中状态
+        if (!updateInfo || (!updateInfo.hasUpdate && !updateInfo.progress)) return;
+        // 清掉卡住/失败的进度，回到「立即更新」进行中状态（与弹窗 retryUpdate 一致）
         updateInfo.hasUpdate = true;
-        updateInfo.downloading = true;
+        updateInfo.applying = true;
+        updateInfo.applied = false;
+        updateInfo.manualNote = '';
         updateInfo.progress = { phase: 'checking', percent: 0, latest: updateInfo.latest, version: updateInfo.current, active: true, error: '', speed: 0, stall: false };
         refreshUI();
-        showPanelNotification('正在重试更新到 v' + updateInfo.latest + '…', 'info');
         const seq = ++progressReqSeq;
         // 先通知守护进程强制重试（放弃卡住的下载）
-        fetch(DAEMON_BASE + '/retry', { cache: 'no-store' }).catch(function () { /* 守护进程不可用：靠后面的 sendMessage 走降级 */ });
+        try { fetch(DAEMON_BASE + '/retry', { cache: 'no-store' }).catch(function () { /* 守护进程不可用：靠后面的 sendMessage 走降级 */ }); } catch (err) { /* ignore */ }
         startProgressPoll(seq);
         try {
             if (chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
                 chrome.runtime.sendMessage({ type: 'pmv_update_apply' }, function (r) {
                     void chrome.runtime.lastError;
                     if (r && r.ok) {
-                        if (updateInfo) updateInfo.downloading = false;
+                        if (updateInfo) updateInfo.applying = false;
                         if (r.updated || r.pendingReload) {
                             if (updateInfo) {
                                 updateInfo.hasUpdate = false;
+                                updateInfo.applied = true;
+                                updateInfo.appliedVersion = r.version || updateInfo.latest;
                                 updateInfo.progress = { phase: 'done', percent: 100, latest: (r.version || updateInfo.latest), version: (r.version || updateInfo.latest), active: false, error: '', speed: 0, stall: false };
                             }
                             stopProgressPoll();
                             refreshUI();
-                            showPanelNotification('✅ 更新已应用 v' + (r.version || updateInfo.latest) + '，即将自动重载', 'success');
                         } else {
-                            if (updateInfo) updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
+                            if (updateInfo) {
+                                updateInfo.progress = { phase: 'error', percent: 100, latest: updateInfo.latest, error: '未取到可应用的新版本', active: false, speed: 0, stall: false };
+                                updateInfo.manualNote = '未取到可应用的新版本（latest: ' + ((r && r.latest) || '-') + '）';
+                            }
                             stopProgressPoll();
                             refreshUI();
-                            showPanelNotification('未取到可应用的新版本（latest: ' + (r.latest || '-') + '）', 'warning');
                         }
                         return;
                     }
