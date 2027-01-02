@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手 — 自动更新后台 (Service Worker)  v1.7.1
+ * PMV Haven | 极致播放自动化助手 — 自动更新后台 (Service Worker)  v1.7.2
  *
  * v1.7.0：更新不再依赖任何本机 node 守护进程（原 127.0.0.1:47613 已移除）。
  *   1) 面板/弹窗点「⬇ 立即更新」→ sendMessage({type:'pmv_update_apply', target})
@@ -26,7 +26,8 @@
         } catch (err) { return ''; }
     }
 
-    // 新版本首次启动：刷新已打开的 pmvhaven 标签页（旧 content script 已随扩展重载失效）
+    // 版本与「上次记录」不一致 → 刷新已打开的 pmvhaven 标签页（旧 content script 换成新版），
+    // 然后把新版本号写回记录。v1.7.2：首次安装（record 为空）也刷新一次，保证已打开的站点页能拿到面板。
     function refreshSiteTabsIfUpgraded() {
         const ver = currentVersion();
         if (!ver) return;
@@ -34,22 +35,21 @@
             chrome.storage.local.get(SEEN_KEY, function (items) {
                 void chrome.runtime.lastError;
                 const prev = items && items[SEEN_KEY];
-                if (prev && prev !== ver) {
-                    try {
-                        chrome.tabs.query({ url: SITE_URLS }, function (tabs) {
-                            void chrome.runtime.lastError;
-                            (tabs || []).forEach(function (t) {
-                                if (t && t.id) {
-                                    try { chrome.tabs.reload(t.id, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
-                                }
-                            });
-                        });
-                    } catch (err) { /* ignore */ }
-                }
+                if (prev === ver) return;
                 try {
-                    const patch = {};
-                    patch[SEEN_KEY] = ver;
-                    chrome.storage.local.set(patch, function () { void chrome.runtime.lastError; });
+                    chrome.tabs.query({ url: SITE_URLS }, function (tabs) {
+                        void chrome.runtime.lastError;
+                        (tabs || []).forEach(function (t) {
+                            if (t && t.id) {
+                                try { chrome.tabs.reload(t.id, function () { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
+                            }
+                        });
+                        try {
+                            const patch = {};
+                            patch[SEEN_KEY] = ver;
+                            chrome.storage.local.set(patch, function () { void chrome.runtime.lastError; });
+                        } catch (e) { /* ignore */ }
+                    });
                 } catch (err) { /* ignore */ }
             });
         } catch (err) { /* ignore */ }
@@ -136,8 +136,21 @@
                 });
                 return true; // 异步响应
             }
+            if (msg.type === 'pmv_version_sync') {
+                // v1.7.2：面板/弹窗发现自身是旧版时也可以请后台立即检查并刷新站点标签页
+                refreshSiteTabsIfUpgraded();
+                try { sendResponse({ ok: true }); } catch (e) { /* ignore */ }
+                return false;
+            }
             return false;
         });
+        // v1.7.2：每分钟兜底对一次版本（SW 可能因为更新重载没走到顶层代码，或标签页是更新后才恢复的）
+        try {
+            chrome.alarms.create('pmv_version_watch', { periodInMinutes: 1 });
+            chrome.alarms.onAlarm.addListener(function (a) {
+                if (a && a.name === 'pmv_version_watch') refreshSiteTabsIfUpgraded();
+            });
+        } catch (err) { /* ignore */ }
     } catch (err) { /* ignore */ }
 
     refreshSiteTabsIfUpgraded();

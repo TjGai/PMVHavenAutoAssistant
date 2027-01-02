@@ -97,3 +97,11 @@
 - crx: PMVHavenAutoAssistant-v1.7.1.crx  (54978 B)  sha256 0b3f3f02b3de70a1ad6169b419ddbe27f2d11fba034079ef561a7a4b808ee408
 - 文件数: 13
 - 备注: v1.7.1：版本测试发布（无功能改动），验证内置更新器 1.7.0 → 1.7.1 自动更新链路
+
+## 1.7.2 — 2027-01-02 12:40
+- 版本: 1.7.2
+- 扩展ID: ehfaifmphgidjffemdoofienffiglepa
+- zip: PMVHavenAutoAssistant-v1.7.2.zip  (56269 B)  sha256 37be8762b08666d7fa133b358f16c02379e7cf818db973079293306140e3589f
+- crx: PMVHavenAutoAssistant-v1.7.2.crx  (56840 B)  sha256 eef952760c2456c1551ea3021188d17715bc648aab7da69a6a88fba1abd14bd0
+- 文件数: 13
+- 备注: v1.7.1

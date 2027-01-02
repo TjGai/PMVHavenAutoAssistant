@@ -1284,16 +1284,16 @@ async function main() {
             'panelDisplay:p?getComputedStyle(p).display:null};' +
             '})()');
         const allOff = ['jump', 'sound', 'nopause', 'shuffle', 'loop', 'fullscreen'].every(function (k) { return st.store[k] === false; });
-        addResult('V1', 'v1.7.1 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
+        addResult('V1', 'v1.7.2 新会话默认全关 + 无总开关：session 旗标为空时全部 auto_* 复位为 false；面板不再有总开关按钮/文案',
             r.appeared && allOff && st.sessionFlag === true && st.masterBtns === 0 && st.masterText === false,
             '面板出现=' + r.appeared + '（' + r.ms + 'ms）；复位后 storage=' + JSON.stringify(st.store) +
             '；auto_master=' + st.masterKey + '；面板总开关按钮数=' + st.masterBtns + '；含「总开关」文案=' + st.masterText +
             '；session 旗标已写入=' + st.sessionFlag + '；面板 display=' + st.panelDisplay,
             { r: r, st: st });
 
-        // V2：把「远端最新版本」设为 1.8.0（高于当前 1.7.1），离开再进入 /playlists 触发 startEngine → checkForUpdate
+        // V2：把「远端最新版本」设为 1.8.0（高于当前 1.7.2），离开再进入 /playlists 触发 startEngine → checkForUpdate
         const up = await cdp.evaluate(callPage(P.readUpdate, { latest: 'v1.8.0', settleMs: 1200 }), 20000);
-        addResult('V2', 'v1.7.1 更新检测：检测到远端新版本 v1.8.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
+        addResult('V2', 'v1.7.2 更新检测：检测到远端新版本 v1.8.0 → 小面板内显示「发现新版本」提示（含版本号）与「立即更新」按钮，且不弹通知条',
             up.panel === true && up.rowDisplay !== 'none' && up.btnDisplay !== 'none' && /发现新版本/.test(String(up.msg || '')) && /1\.8\.0/.test(String(up.msg || '')) && /立即更新/.test(String(up.btnText || '')),
             '面板存在=' + up.panel + '；updateRow display="' + up.rowDisplay + '"；立即更新按钮 display="' + up.btnDisplay + '" 文案="' + up.btnText + '"；提示="' + up.msg + '"',
             up);
@@ -1303,16 +1303,16 @@ async function main() {
         const cu = await cdp.evaluate(callPage(P.clickUpdate, {
             settleMs: 900,
             progress: [
-                { phase: 'downloading', percent: 40, latest: '1.8.0', version: '1.7.1', error: '', speed: 2621440 },
-                { phase: 'downloading', percent: 80, latest: '1.8.0', version: '1.7.1', error: '', speed: 10800 },
-                { phase: 'verifying', percent: 82, latest: '1.8.0', version: '1.7.1', error: '' },
+                { phase: 'downloading', percent: 40, latest: '1.8.0', version: '1.7.2', error: '', speed: 2621440 },
+                { phase: 'downloading', percent: 80, latest: '1.8.0', version: '1.7.2', error: '', speed: 10800 },
+                { phase: 'verifying', percent: 82, latest: '1.8.0', version: '1.7.2', error: '' },
                 { phase: 'done', percent: 100, latest: '1.8.0', version: '1.8.0', error: '' }
             ]
         }), 10000);
         const sentApply = (cu.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply'; });
         const sawProgress = (cu.samples || []).some(function (s) { return /%/.test(String(s.msg || '')) || /%/.test(String(s.w || '')); });
         const barShown = cu.barDisplay !== 'none' || (cu.samples || []).some(function (s) { return s.barDisplay !== 'none'; });
-        addResult('V3', 'v1.7.1 全自动更新 + 进度条：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 面板出现进度条（轮询 storage 的 pmv_update_progress 显示百分比）→ 完成后 100% 并提示已应用',
+        addResult('V3', 'v1.7.2 全自动更新 + 进度条：点击「⬇ 立即更新」→ 发送 pmv_update_apply → 面板出现进度条（轮询 storage 的 pmv_update_progress 显示百分比）→ 完成后 100% 并提示已应用',
             cu.btn === true && sentApply && sawProgress && barShown && (cu.progressCalls || 0) > 0 && /100%/.test(String(cu.barWidth || '')) && /更新完成|更新已应用/.test(String(cu.msg || '') + String(cu.notifyText || '')),
             '按钮存在=' + cu.btn + '；收到消息=' + JSON.stringify(cu.sent) + '；进度轮询次数=' + cu.progressCalls +
             '；进度条 display="' + cu.barDisplay + '" 最终宽度="' + cu.barWidth + '"；提示="' + cu.msg + '"；通知="' + cu.notifyText + '"；采样=' + JSON.stringify((cu.samples || []).slice(0, 6)),
@@ -1320,21 +1320,21 @@ async function main() {
 
         // V4（v1.4.1）：点击「🔄 检查更新」→ 手动拉一次最新版本（不受 5 分钟节流），发现新版本后可继续点「⬇ 立即更新」
         const mc = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.8.1', settleMs: 900 }), 10000);
-        addResult('V4', 'v1.7.1 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.8.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
+        addResult('V4', 'v1.7.2 手动检查更新：点击「🔄 检查更新」→ 立即请求最新版本 v1.8.1 → 面板刷新为「发现新版本」提示 + 可点「立即更新」',
             mc.btn === true && mc.rowDisplay !== 'none' && /发现新版本/.test(String(mc.msg || '')) && /1\.8\.1/.test(String(mc.msg || '')) && /立即更新/.test(String(mc.updateBtnText || '')) && mc.updateBtnDisplay !== 'none',
             '按钮存在=' + mc.btn + '；updateRow display="' + mc.rowDisplay + '"；提示="' + mc.msg + '"；立即更新按钮 display="' + mc.updateBtnDisplay + '" 文案="' + mc.updateBtnText + '"；通知="' + mc.notifyText + '"',
             mc);
 
-        // V5（v1.4.1）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.7.1」，不出现立即更新按钮
-        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.7.1', settleMs: 900 }), 10000);
-        addResult('V5', 'v1.7.1 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
+        // V5（v1.4.1）：若已是最新版本 → 手动检查后显示「✅ 已是最新版本 v1.7.2」，不出现立即更新按钮
+        const mc2 = await cdp.evaluate(callPage(P.clickCheck, { latest: 'v1.7.2', settleMs: 900 }), 10000);
+        addResult('V5', 'v1.7.2 手动检查更新（已是最新）：远端=当前版本 → 显示「✅ 已是最新版本」且不出现立即更新按钮',
             mc2.btn === true && /已是最新版本/.test(String(mc2.msg || '')) && mc2.updateBtnDisplay === 'none',
             '提示="' + mc2.msg + '"；立即更新按钮 display="' + mc2.updateBtnDisplay + '"；通知="' + mc2.notifyText + '"',
             mc2);
 
         // V6（v1.4.1）：断网/检测失败 → 按用户口径显示「✅ 已是最新版本」，不显示失败提示
         const mc3 = await cdp.evaluate(callPage(P.clickCheck, { latest: '', settleMs: 900 }), 10000);
-        addResult('V6', 'v1.7.1 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
+        addResult('V6', 'v1.7.2 断网/检测失败：远端取不到 → 仍显示「✅ 已是最新版本」，不显示失败提示、不出现立即更新按钮',
             mc3.btn === true && /已是最新版本/.test(String(mc3.msg || '')) && !/失败/.test(String(mc3.msg || '')) && mc3.updateBtnDisplay === 'none',
             '提示="' + mc3.msg + '"；立即更新按钮 display="' + mc3.updateBtnDisplay + '"；通知="' + mc3.notifyText + '"',
             mc3);
@@ -1346,25 +1346,25 @@ async function main() {
             settleMs: 1700,
             replyDelayMs: 2000,
             progress: [
-                { phase: 'downloading', percent: 30, latest: '1.8.0', version: '1.7.1', error: '', speed: 10752 },
-                { phase: 'downloading', percent: 60, latest: '1.8.0', version: '1.7.1', error: '', speed: 10752 },
-                { phase: 'downloading', percent: 90, latest: '1.8.0', version: '1.7.1', error: '', speed: 3145728 },
-                { phase: 'verifying', percent: 82, latest: '1.8.0', version: '1.7.1', error: '' }
+                { phase: 'downloading', percent: 30, latest: '1.8.0', version: '1.7.2', error: '', speed: 10752 },
+                { phase: 'downloading', percent: 60, latest: '1.8.0', version: '1.7.2', error: '', speed: 10752 },
+                { phase: 'downloading', percent: 90, latest: '1.8.0', version: '1.7.2', error: '', speed: 3145728 },
+                { phase: 'verifying', percent: 82, latest: '1.8.0', version: '1.7.2', error: '' }
             ]
         }), 10000);
         const v7samples = (cu2.samples || []).map(function (s) { return String(s.msg || ''); });
         const sawKb = v7samples.some(function (m) { return /10\.5 KB\/s/.test(m); });
         const sawMb = v7samples.some(function (m) { return /3\.0 MB\/s/.test(m); });
         const sawPctSp = v7samples.some(function (m) { return /正在下载 v1\.8\.0 \d+% · /.test(m); });
-        addResult('V7', 'v1.7.1 进度条实时速度：下载阶段文案为「⬇ 正在下载 vX P% · 速度」；速度 <1MB/s 显示 KB/s（10.5 KB/s），≥1MB/s 显示 MB/s（3.0 MB/s）',
+        addResult('V7', 'v1.7.2 进度条实时速度：下载阶段文案为「⬇ 正在下载 vX P% · 速度」；速度 <1MB/s 显示 KB/s（10.5 KB/s），≥1MB/s 显示 MB/s（3.0 MB/s）',
             mc4.btn === true && sawKb && sawMb && sawPctSp,
             '采样文案=' + JSON.stringify(v7samples.slice(0, 8)) + '；含 KB/s=' + sawKb + '；含 MB/s=' + sawMb + '；含「正在下载 … % · 」=' + sawPctSp,
             cu2);
 
-        // V8（v1.5.1 / v1.7.1）：更新卡死（stall）→ 文案「⚠️ 更新卡住了…点下方「重试」」+ 出现「🔄 重试」按钮 →
+        // V8（v1.5.1 / v1.7.2）：更新卡死（stall）→ 文案「⚠️ 更新卡住了…点下方「重试」」+ 出现「🔄 重试」按钮 →
         //   点击重试 → 重新发送带 retry:true 的 pmv_update_apply（后台重新加载更新窗口）+ 继续轮询 storage 进度
         const stuck = [
-            { phase: 'downloading', percent: 40, latest: '1.8.0', version: '1.7.1', error: '', speed: 0, stall: true, sinceProgressMs: 12000 }
+            { phase: 'downloading', percent: 40, latest: '1.8.0', version: '1.7.2', error: '', speed: 0, stall: true, sinceProgressMs: 12000 }
         ];
         // 先清掉 V7 残留的「延迟回复」与轮询，避免 2s 后旧回复覆盖 stall 状态
         await cdp.evaluate('(function(){ window.__fakeReplyDelay=0; window.__fakeUpdateReply={ok:true,started:true,version:"1.8.0",latest:"1.8.0"}; window.__fakeProgress=null; return 1; })()', 5000);
@@ -1379,12 +1379,12 @@ async function main() {
             replyDelayMs: 2000,
             resetProgress: true,
             progress: [
-                { phase: 'downloading', percent: 50, latest: '1.8.0', version: '1.7.1', error: '', speed: 2097152 },
+                { phase: 'downloading', percent: 50, latest: '1.8.0', version: '1.7.2', error: '', speed: 2097152 },
                 { phase: 'done', percent: 100, latest: '1.8.0', version: '1.8.0', error: '' }
             ]
         }), 10000);
         const retrySentApply = (rt.sent || []).some(function (m) { return m && m.type === 'pmv_update_apply' && m.retry === true; });
-        addResult('V8', 'v1.7.1 卡死 → 重试：stall 时文案「⚠️ 更新卡住了（已 Ns 无进度）…」+ 出现「🔄 重试」按钮；点击后重新发送带 retry:true 的 pmv_update_apply、恢复轮询',
+        addResult('V8', 'v1.7.2 卡死 → 重试：stall 时文案「⚠️ 更新卡住了（已 Ns 无进度）…」+ 出现「🔄 重试」按钮；点击后重新发送带 retry:true 的 pmv_update_apply、恢复轮询',
             stallRes.clicked === true && st1.retryDisplay !== 'none' && /重试/.test(String(st1.retryText || '')) && /卡住/.test(String(st1.msg || '')) && rt.retryDelta >= 1 && retrySentApply && rt.progressDelta > 0,
             '进入 stall 后：msg="' + st1.msg + '" retryDisplay="' + st1.retryDisplay + '" retryText="' + st1.retryText + '" 进度条="' + st1.barWidth + '"；' + 
             '点击重试后：retry 消息次数 +=' + rt.retryDelta + '，带 retry:true 的 pmv_update_apply=' + retrySentApply + '，进度读取 +=' + rt.progressDelta +
@@ -1422,7 +1422,7 @@ async function main() {
         // (c) 进入更新中（进度条阶段）：「⬇ 立即更新」应隐藏、检查按钮禁用（与弹窗一致）
         const midApply = await cdp.evaluate(callPage(P.clickUpdate, {
             settleMs: 1200, replyDelayMs: 60000,
-            progress: [{ phase: 'downloading', percent: 35, latest: '1.8.2', version: '1.7.1', error: '', speed: 1048576 }]
+            progress: [{ phase: 'downloading', percent: 35, latest: '1.8.2', version: '1.7.2', error: '', speed: 1048576 }]
         }), 8000);
         const midState = await cdp.evaluate(callPage(P.readPanelUpdate, {}), 5000);
         // (d) 恢复：清掉长时间延迟的回复与进度，回到可用态
@@ -1432,7 +1432,7 @@ async function main() {
         const midCheckingOk = /正在检查最新版本/.test(String(midCheck.midMsg || '')) && midCheck.midBtnDisabled === true && /检查中/.test(String(midCheck.midBtnText || '')) && midCheck.midBtnDisplay !== 'none';
         const midApplyOk = midState.updateBtnDisplay === 'none' && midState.checkBtnDisabled === true && midState.checkBtnDisplay !== 'none' && /正在下载 v1\.8\.2/.test(String(midState.msg || ''));
         const noNotify = String(afterCheck.notifyDisplay || 'none') === 'none' && String(midApply.notifyDisplay || 'none') === 'none' && String(midState.notifyDisplay || 'none') === 'none';
-        addResult('V9', 'v1.7.1 面板更新操作与弹窗一致：检查按钮常驻（检查中/更新中禁用+「⏳ 检查中...」）、检查瞬间显示「正在检查最新版本…」、进度阶段「立即更新」隐藏、全程不弹通知条',
+        addResult('V9', 'v1.7.2 面板更新操作与弹窗一致：检查按钮常驻（检查中/更新中禁用+「⏳ 检查中...」）、检查瞬间显示「正在检查最新版本…」、进度阶段「立即更新」隐藏、全程不弹通知条',
             midCheck.panel === true && midCheckingOk && checkVisible && /1\.8\.2/.test(String(afterCheck.msg || '')) && /发现新版本/.test(String(afterCheck.msg || '')) && midApplyOk && noNotify,
             '检查瞬间：msg="' + midCheck.midMsg + '" 按钮 disabled=' + midCheck.midBtnDisabled + ' 文案="' + midCheck.midBtnText + '" display="' + midCheck.midBtnDisplay + '"；' +
             '检查完成：msg="' + afterCheck.msg + '" 检查按钮 display="' + afterCheck.checkBtnDisplay + '" disabled=' + afterCheck.checkBtnDisabled + ' 文案="' + afterCheck.checkBtnText + '"；' +
@@ -1452,13 +1452,13 @@ async function main() {
         const hasCreate = /chrome\.tabs\.create\s*\(/.test(pjs) && /PLAYLIST_URL/.test(pjs.slice(pjs.indexOf('chrome.tabs.create'), pjs.indexOf('chrome.tabs.create') + 160));
         const noUpdateUrl = !/chrome\.tabs\.update\s*\(\s*[^)]*url\s*:\s*PLAYLIST_URL/.test(pjs) && !/chrome\.tabs\.update\s*\(\s*tabId\s*,\s*\{\s*url/.test(pjs);
         const linkBlank = /<a[^>]*id="openSite"[^>]*target="_blank"/.test(phtml);
-        addResult('V10', 'v1.7.1 弹窗跳转播放列表页改为新标签页打开：popup.js 用 chrome.tabs.create 打开 PLAYLIST_URL（不再用 tabs.update 覆盖当前标签页），popup.html 的链接带 target="_blank"',
+        addResult('V10', 'v1.7.2 弹窗跳转播放列表页改为新标签页打开：popup.js 用 chrome.tabs.create 打开 PLAYLIST_URL（不再用 tabs.update 覆盖当前标签页），popup.html 的链接带 target="_blank"',
             hasCreate && noUpdateUrl && linkBlank,
             'popup.js 含 tabs.create(PLAYLIST_URL)=' + hasCreate + '；无 tabs.update 覆盖当前页=' + noUpdateUrl + '；popup.html 链接 target="_blank"=' + linkBlank,
             { hasCreate: hasCreate, noUpdateUrl: noUpdateUrl, linkBlank: linkBlank });
     }
 
-    // ---- V11（v1.7.1）：更新器已集成进扩展本身 —— 不再依赖本机 node 守护进程（127.0.0.1:47613）----
+    // ---- V11（v1.7.2）：更新器已集成进扩展本身 —— 不再依赖本机 node 守护进程（127.0.0.1:47613）----
     //   静态断言：background/content/popup 里没有 http://127.0.0.1:47613 或 DAEMON_BASE 调用；
     //   扩展目录含 update.html / update.css / update.js，且 manifest 的 host_permissions 不再包含 127.0.0.1
     {
@@ -1479,10 +1479,66 @@ async function main() {
         try { manifestObj = JSON.parse(mf); } catch (e) { manifestObj = {}; }
         const hp = JSON.stringify((manifestObj && manifestObj.host_permissions) || []);
         const noLocalhostPerm = !/127\.0\.0\.1/.test(hp);
-        addResult('V11', 'v1.7.1 更新器集成进扩展（不再依赖本机 node 守护进程）：代码中无 127.0.0.1:47613/DAEMON_BASE；后台改为打开扩展自带 update.html；自带 update.html/css/js；manifest 无 127.0.0.1 权限',
+        addResult('V11', 'v1.7.2 更新器集成进扩展（不再依赖本机 node 守护进程）：代码中无 127.0.0.1:47613/DAEMON_BASE；后台改为打开扩展自带 update.html；自带 update.html/css/js；manifest 无 127.0.0.1 权限',
             noDaemon && opensUpdateWin && hasUpdaterFiles && noLocalhostPerm,
             '无守护进程地址=' + noDaemon + '；后台打开 update.html=' + opensUpdateWin + '；update 三件套存在=' + hasUpdaterFiles + '；host_permissions 无 127.0.0.1=' + noLocalhostPerm,
             { noDaemon: noDaemon, opensUpdateWin: opensUpdateWin, hasUpdaterFiles: hasUpdaterFiles, noLocalhostPerm: noLocalhostPerm });
+    }
+
+    // ---- V12（v1.7.2）：旧版 Tampermonkey 面板不再抢位置 + 面板标题用运行时版本号 ----
+    //   行为断言：往页面里塞一个 id 相同的假面板（模拟旧 Tampermonkey 脚本 v5.1.1 的 #v-monitor-haven），
+    //   heartbeat 应在 1 秒内把它清掉；最终只剩我们的面板，标题 = HAVEN MONITOR v<manifest.version>，
+    //   页面上不再出现 5.1.1 字样，且面板带 data-pmv-version
+    {
+        const fakeRes = await cdp.evaluate('(function(){' +
+            'var fake=document.createElement("div");' +
+            'fake.id="v-monitor-haven";' +
+            'fake.setAttribute("data-fake","1");' +
+            'fake.textContent="HAVEN MONITOR v5.1.1";' +
+            'document.body.appendChild(fake);' +
+            'return { before: document.querySelectorAll("#v-monitor-haven").length };' +
+            '})()', 5000);
+        await sleep(1800);
+        const purge = await cdp.evaluate('(function(){' +
+            'var all=document.querySelectorAll("#v-monitor-haven");' +
+            'var p=all.length?all[0]:null;' +
+            'var t=p?p.querySelector("[data-role=\\"title\\"]"):null;' +
+            'return {' +
+            '  count: all.length,' +
+            '  fakeLeft: !!document.querySelector("#v-monitor-haven[data-fake]"),' +
+            '  title: t?t.textContent:"",' +
+            '  has511: /5\\.1\\.1/.test(document.body.textContent||""),' +
+            '  attrVer: p?p.getAttribute("data-pmv-version"):null' +
+            '};' +
+            '})()', 5000);
+        const verNow = '1.7.2';
+        const ok12 = fakeRes.before >= 2 && purge.count === 1 && purge.fakeLeft === false &&
+            purge.title === ('HAVEN MONITOR v' + verNow) && purge.attrVer === verNow && purge.has511 === false;
+        addResult('V12', 'v1.7.2 旧 Tampermonkey 旧面板被清掉 + 面板标题为运行时版本号：注入同 id 假面板(v5.1.1) → 1s 内清掉，只剩本扩展面板且标题 = HAVEN MONITOR v' + verNow + '、页面无 5.1.1',
+            ok12,
+            '注入前同名面板数=' + fakeRes.before + '；清理后=' + purge.count + '；假面板残留=' + purge.fakeLeft +
+            '；标题="' + purge.title + '"；data-pmv-version="' + purge.attrVer + '"；页面含 5.1.1=' + purge.has511,
+            { fakeRes: fakeRes, purge: purge });
+    }
+
+    // ---- V13（v1.7.2）：记住更新目录 + 更新后后台自动刷新站点标签页（静态断言）----
+    {
+        const rd = function (p) { try { return fs.readFileSync(path.join(TARGET, p), 'utf8'); } catch (e) { return ''; } };
+        const strip = function (s) { return String(s).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1'); };
+        const uCode = strip(rd('update.js'));
+        const bgCode = rd('background.js'); // 注意：不能套用去注释正则（SITE_URLS 里的 /* 会误吃代码），直接原文匹配
+        // 1) 手势路径优先沿用已记住的目录句柄（requestPermission），而不是每次都 pickDirWithGesture
+        const gestureReuse = /handleProvider === 'gesture' \? resumeStoredWithGesture\(\)/.test(uCode) &&
+            /requestPermission\(\s*\{\s*mode:\s*'readwrite'\s*\}\s*\)/.test(uCode);
+        // 2) update.js 不再自己写 pmv_applied_version（否则后台对比不出「版本变了」→ 不刷新站点标签页）
+        const noAppliedWrite = !/pmv_applied_version/.test(uCode);
+        // 3) 后台：版本与记录不一致（含首次）就 tabs.reload 站点页 + 每分钟 alarm 兜底
+        const bgRefresh = /chrome\.tabs\.reload\s*\(/.test(bgCode) && /pmv_version_watch/.test(bgCode) &&
+            /prev === ver/.test(bgCode) && /chrome\.alarms\.create/.test(bgCode);
+        addResult('V13', 'v1.7.2 记住更新目录（不再每次弹目录选择器）+ 更新后自动刷新已打开的站点标签页：update.js 手势路径走 resumeStoredWithGesture（沿用记住的句柄 requestPermission）、不再写 pmv_applied_version；background 版本变化即 tabs.reload + alarm 兜底',
+            gestureReuse && noAppliedWrite && bgRefresh,
+            '沿用已记住目录=' + gestureReuse + '；update.js 不写 pmv_applied_version=' + noAppliedWrite + '；后台刷新/alarm=' + bgRefresh,
+            { gestureReuse: gestureReuse, noAppliedWrite: noAppliedWrite, bgRefresh: bgRefresh });
     }
 
     // ---- 收尾 ----

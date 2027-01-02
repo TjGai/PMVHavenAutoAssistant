@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手 — 内置自动更新器 (v1.7.1)
+ * PMV Haven | 极致播放自动化助手 — 内置自动更新器 (v1.7.2)
  *
  * 由扩展自己完成整个更新流程，不再需要任何本机后台服务 / node 进程：
  *   1. 读取目标版本（?target=x.y.z，缺省则向 GitHub API 询问最新 release）
@@ -10,8 +10,10 @@
  *   5. chrome.runtime.reload() 自动重载 → 新版生效
  *
  * 唯一无法省掉的一步：Chrome 安全模型下，扩展不能自己写磁盘，必须由用户
- * 点一次「选择更新目录」授权（showDirectoryPicker）。授权一次后句柄存
- * IndexedDB，后续更新只在需要时重新确认权限。
+ * 点一次「选择更新目录」授权（showDirectoryPicker）。选过一次后句柄存
+ * IndexedDB（pmv_updater / dir），v1.7.2 起后续更新直接沿用这个目录：
+ * 先 queryPermission，已是 granted 就全自动；需要确认时在更新窗口点一次
+ * 「沿用上次目录（确认授权）」即可，不再每次弹目录选择器。
  *
  * 进度同时写入 chrome.storage.session['pmv_update_progress']，
  * 供页面右下角面板 / 工具栏弹窗显示（字段与旧守护进程的 /progress 一致）。
@@ -30,6 +32,7 @@
     var TARGET = '';
     var state = { phase: 'idle', percent: 0, speed: 0, downloaded: 0, total: 0, error: '', stall: false, busy: false };
     var running = false;
+    var authHasStored = false; // v1.7.2：是否已记住上次授权过的扩展目录
 
     // ---- DOM 小工具 ----
     function $(id) { return document.getElementById(id); }
@@ -103,15 +106,20 @@
             msg.classList.toggle('warn', state.phase === 'error');
         }
         show($('btnAuth'), state.phase === 'auth');
-        show($('btnRetry'), state.phase === 'error' || state.phase === 'auth');
+        show($('btnRetry'), state.phase === 'error');
+        // v1.7.2：已记住目录时按钮变成「确认授权」（不再弹目录选择器），按钮文案随情况变化
+        var authBtn = $('btnAuth');
+        if (authBtn) setText(authBtn, authHasStored ? '📁 沿用上次目录（确认授权）' : '📁 选择更新目录');
         var retry = $('btnRetry');
-        if (retry) setText(retry, state.phase === 'auth' ? '🔄 重新授权' : '🔄 重试');
+        if (retry) setText(retry, '🔄 重试');
         var hint = $('hint');
         if (hint) {
             if (state.phase === 'auth') {
-                setText(hint, '浏览器不允许扩展私自改磁盘文件，需要你点一次「选择更新目录」，\n选中你在 chrome://extensions 里加载的那个文件夹（一般在 文稿/PMVHavenAutoAssistant）。');
+                setText(hint, authHasStored
+                    ? '已记住上次的更新目录，点「沿用上次目录」确认一次权限即可（浏览器只允许点击时确认，不会再弹目录选择器）。'
+                    : '浏览器不允许扩展私自改磁盘文件，需要你点一次「选择更新目录」，选中你在 chrome://extensions 里加载的那个文件夹（一般在 文稿/PMVHavenAutoAssistant）。选过一次之后会记住。');
             } else if (state.phase === 'error') {
-                setText(hint, '若目录选错了，请点「重试」重新选择。');
+                setText(hint, '若目录选错了，请点「重试」重新确认目录。');
             } else {
                 setText(hint, '');
             }
@@ -182,17 +190,31 @@
             throw new Error('所选目录里没有 manifest.json，不是扩展目录');
         });
     }
-    // 只尝试「已有句柄」的自动路径；需要用户手势时抛 {needGesture:true}
+    // 读取已保存的目录句柄（不做权限检查）
+    function storedHandle() {
+        return idbGet(DIR_KEY).catch(function () { return null; });
+    }
+    // 自动路径：只有权限已经是 granted 才直接用（否则返回 null 进入 auth 态）
     function getStoredHandle() {
-        return idbGet(DIR_KEY).then(function (h) {
+        return storedHandle().then(function (h) {
             if (!h) return null;
             return h.queryPermission({ mode: 'readwrite' }).then(function (p) {
-                if (p === 'granted') return h;
-                return h.requestPermission({ mode: 'readwrite' }).then(function (r) {
-                    return r === 'granted' ? h : null;
-                });
+                if (p !== 'granted') return null;
+                // 句柄还在但目录被删/搬走时当作没有：让用户重新选择
+                return verifyExtDir(h).then(function () { return h; }, function () { return null; });
             });
         }).catch(function () { return null; });
+    }
+    // v1.7.2：用户手势路径 —— 先对上次记住的目录句柄申请权限（不弹目录选择器），
+    // 只有确实没有句柄、句柄失效或用户拒绝时才真正弹 showDirectoryPicker
+    function resumeStoredWithGesture() {
+        return storedHandle().then(function (h) {
+            if (!h) return pickDirWithGesture();
+            return h.requestPermission({ mode: 'readwrite' }).then(function (r) {
+                if (r !== 'granted') return pickDirWithGesture();
+                return verifyExtDir(h).then(function () { return h; }, function () { return pickDirWithGesture(); });
+            }, function () { return pickDirWithGesture(); });
+        });
     }
     function pickDirWithGesture() {
         if (typeof window.showDirectoryPicker !== 'function') {
@@ -200,7 +222,7 @@
         }
         return window.showDirectoryPicker({ id: 'pmvhaven_ext_dir', mode: 'readwrite' })
             .then(function (h) { return verifyExtDir(h).then(function () { return h; }); })
-            .then(function (h) { return idbSet(DIR_KEY, h).then(function () { return h; }); });
+            .then(function (h) { authHasStored = true; return idbSet(DIR_KEY, h).then(function () { return h; }); });
     }
 
     // ---- zip 解析 ----
@@ -411,7 +433,8 @@
 
         var dirHandle = null;
 
-        var ensureDir = handleProvider === 'gesture' ? pickDirWithGesture() : getStoredHandle();
+        // v1.7.2：手势路径也先沿用上次记住的目录（只做权限确认，不再每次都弹目录选择器）
+        var ensureDir = handleProvider === 'gesture' ? resumeStoredWithGesture() : getStoredHandle();
 
         return ensureDir.then(function (h) {
             if (!h) {
@@ -454,7 +477,10 @@
                     return pruneOld(dirHandle, paths);
                 });
             }).then(function () {
-                try { chrome.storage.local.set({ pmv_applied_version: TARGET }); } catch (e) { /* ignore */ }
+                // v1.7.2：这里不再写 pmv_applied_version。
+                // 由 background 在新版 Service Worker 启动时把上次记录的版本与当前 manifest 比较
+                // → 不一致就刷新所有已打开的 pmvhaven 标签页（旧的 content script 换成新版），
+                // 再把新版本号写回。这样更新完不需要用户手动刷新页面也能看到新版面板。
                 report('done', 100);
                 setTimeout(function () {
                     try { chrome.runtime.reload(); } catch (e) { /* ignore */ }
@@ -481,6 +507,10 @@
         TARGET = String(params.get('target') || '').replace(/^v/i, '');
         var verLine = $('verLine');
         setText(verLine, '当前版本 v' + (CURRENT || '?'));
+        // v1.7.2：启动时先看有没有记住的更新目录，用于按钮/提示文案
+        storedHandle().then(function (h) {
+            if (h) { authHasStored = true; render(); }
+        });
 
         var btnClose = $('btnClose');
         if (btnClose) btnClose.addEventListener('click', function () { window.close(); });

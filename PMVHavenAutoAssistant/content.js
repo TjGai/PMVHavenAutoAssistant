@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.7.1  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.7.2  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -122,7 +122,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.7.1';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.7.2';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -547,8 +547,28 @@
         if (id === 'btn-all-off') disableAllSubs();
     }
 
+    // v1.7.2：清掉不是本扩展创建的同名面板（例如旧的 Tampermonkey 用户脚本 v5.x 也在页面注入
+    // 同一个 #v-monitor-haven，会把「版本更新」这一行盖掉、还显示老版本号）。
+    function purgeForeignPanels() {
+        try {
+            const list = document.querySelectorAll('#v-monitor-haven');
+            for (let i = 0; i < list.length; i++) {
+                const el = list[i];
+                if (el !== panel && el.parentNode) el.parentNode.removeChild(el);
+            }
+        } catch (err) { /* ignore */ }
+    }
+
     function createPanel() {
-        if (panel || !document.body) return;
+        if (!document.body) return;
+        purgeForeignPanels();
+        if (panel) {
+            // 我们的面板被站点/别的脚本移出文档了就重新挂回去
+            if (!panel.parentNode) {
+                try { document.body.appendChild(panel); } catch (err) { /* ignore */ }
+            }
+            return;
+        }
         panel = document.createElement('div');
         panel.id = 'v-monitor-haven';
         panel.setAttribute('style', "position: fixed; bottom: 20px; right: 20px; z-index: 2147483647; background: rgba(0,0,0,0.92); color: #0f0; padding: 12px; border-radius: 10px; font-family: 'Consolas', monospace; font-size: 12px; border: 1px solid #444; min-width: 220px; box-shadow: 0 4px 20px rgba(0,0,0,0.8); pointer-events: auto; user-select: none; transition: all 0.2s;");
@@ -562,7 +582,10 @@
         const titleRow = document.createElement('div');
         titleRow.setAttribute('style', 'font-size:10px; color:#aaa; margin-bottom:5px; border-bottom:1px solid #444;');
         const titleSpan = document.createElement('span');
-        titleSpan.textContent = PANEL_TITLE;
+        // v1.7.2：标题版本号在运行时读 manifest，永远与浏览器里实际装的版本一致
+        titleSpan.setAttribute('data-role', 'title');
+        titleSpan.textContent = 'HAVEN MONITOR v' + currentVersion();
+        panel.setAttribute('data-pmv-version', currentVersion());
         titleRow.appendChild(titleSpan);
 
         const statusRow = document.createElement('div');
@@ -704,7 +727,7 @@
     // 局部更新：只在快照（所有可见状态）变化时才写 DOM
     function refreshUI(data) {
         if (!routeActive) return; // 不在 /playlists 路由时不渲染面板
-        if (!panel) { createPanel(); if (!panel) return; }
+        if (!panel || !panel.parentNode) { createPanel(); if (!panel) return; }
 
         if (isPseudoFullscreenActive) {
             if (panel.style.display !== 'none') panel.style.display = 'none';
@@ -1421,6 +1444,16 @@
     // ==================== 轻量心跳（1s，只做内存/媒体属性判断） ====================
     function heartbeat() {
         if (!isCountdownActive) evaluateVideo();
+        if (panel) {
+            // v1.7.2：有别的脚本（例如旧 Tampermonkey 版）把同名面板插进来/把我们的面板挤掉 → 清掉并挂回我们的
+            const sameId = document.querySelectorAll('#v-monitor-haven');
+            if (sameId.length !== 1 || sameId[0] !== panel) {
+                purgeForeignPanels();
+                if (!panel.parentNode && document.body) {
+                    try { document.body.appendChild(panel); } catch (err) { /* ignore */ }
+                }
+            }
+        }
         const now = Date.now();
         if (now - lastMaintenanceAt >= config.maintenanceInterval) {
             lastMaintenanceAt = now;
