@@ -1,5 +1,5 @@
 /* =========================================================================
- * PMV Haven | 极致播放自动化助手  v1.7.3  —  Chrome MV3 Content Script
+ * PMV Haven | 极致播放自动化助手  v1.7.4  —  Chrome MV3 Content Script
  * 由 Tampermonkey 脚本（@version 5.0.0）移植：
  *   GM_getValue / GM_setValue        -> chrome.storage.local + 内存缓存
  *   GM_registerMenuCommand 菜单      -> 浏览器工具栏 popup 面板
@@ -122,7 +122,7 @@
 
     function storeKey(key) { return 'auto_' + key; }
 
-    const PANEL_TITLE = 'HAVEN MONITOR v1.7.3';
+    const PANEL_TITLE = 'HAVEN MONITOR v1.7.4';
 
     const config = {
         checkInterval: 1000,        // 轻量心跳：只做内存/媒体属性判断
@@ -751,6 +751,42 @@
     }
 
     // 局部更新：只在快照（所有可见状态）变化时才写 DOM
+    // v1.7.4：旧版 Tampermonkey 脚本（或旧版扩展副本）会在页面上「自己」全屏：
+    // 它们默认设置多为开启，且与扩展的开关互不相通 —— 用户一键关闭后仍会自动全屏。
+    // 这里在后台把这些不属于我们的全屏样式/标记清掉（只清别人的，不动我们自己的）。
+    let legacyScriptSeen = false;
+    let legacyNotified = false;
+    let lastForeignSweepAt = 0;
+    function neutralizeForeignFullscreen() {
+        let removed = false;
+        // 缓存 TTL 早退：1s 心跳下约每秒扫一次，稳态不做全页查询
+        const now = Date.now();
+        if (now - lastForeignSweepAt < 900) return removed;
+        lastForeignSweepAt = now;
+        const styles = document.querySelectorAll('style#auto-fullscreen-style');
+        for (let i = 0; i < styles.length; i++) {
+            const st = styles[i];
+            if (!isOwnFsStyle(st)) {
+                legacyScriptSeen = true;
+                removed = true;
+                try { if (st.parentNode) st.parentNode.removeChild(st); } catch (err) { /* ignore */ }
+            }
+        }
+        if (!cache.fullscreen && !isPseudoFullscreenActive) {
+            const vs = document.querySelectorAll('video[data-pmv-fs="1"]');
+            for (let i = 0; i < vs.length; i++) {
+                legacyScriptSeen = true;
+                removed = true;
+                try { vs[i].removeAttribute('data-pmv-fs'); } catch (err) { /* ignore */ }
+            }
+        }
+        if (legacyScriptSeen && !legacyNotified && routeActive) {
+            legacyNotified = true;
+            showPanelNotification('⚠️ 检测到旧版 Tampermonkey 脚本，已压制它的自动全屏', 'warning');
+        }
+        return removed;
+    }
+
     function refreshUI(data) {
         if (!routeActive) return; // 不在 /playlists 路由时不渲染面板
         if (!panel || !panel.parentNode) { createPanel(); if (!panel) return; }
@@ -1475,6 +1511,8 @@
     // ==================== 轻量心跳（1s，只做内存/媒体属性判断） ====================
     function heartbeat() {
         if (!isCountdownActive) evaluateVideo();
+        // v1.7.4：清掉外部脚本（旧 Tampermonkey 版/旧副本）自行加上的全屏样式与标记
+        neutralizeForeignFullscreen();
         if (routeActive) {
             // v1.7.3：面板被站点重渲染移出文档 / 被隐藏但其实并没有在全屏 → 立刻恢复显示
             if (panel && !panel.parentNode) createPanel();
